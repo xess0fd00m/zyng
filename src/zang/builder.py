@@ -108,7 +108,7 @@ def compile_env(
     library_dirs: list[str] = []
     libraries: list[str] = []
 
-    if project.with_c:
+    if project.c_dependencies:
         from zang import conan
 
         cf = conan.load_flags(project)

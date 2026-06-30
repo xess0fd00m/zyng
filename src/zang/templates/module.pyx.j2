@@ -1,18 +1,14 @@
 # cython: language_level=3
 """Compiled core of {{ package }} (importable as ``{{ package }}._core``)."""
 
-{% if with_c %}from libc.math cimport sqrt
-{% endif %}
+from libc.math cimport sqrt
+
 
 def hello() -> str:
     """Return a friendly greeting from compiled Cython."""
     return "Hello from {{ package }} (Cython + zig)!"
 
-{% if with_c %}
-def c_sqrt(double x) -> float:
-    """Example of calling into C: compute a square root via libc's sqrt().
 
-    Demonstrates that C symbols link correctly through the zig toolchain.
-    """
+def c_sqrt(double x) -> float:
+    """Compute a square root via libc's sqrt() — demonstrates C interop."""
     return sqrt(x)
-{% endif %}

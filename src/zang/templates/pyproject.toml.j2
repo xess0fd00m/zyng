@@ -1,6 +1,7 @@
 [build-system]
 requires = ["setuptools>=74.1", "cython>=3.1", "ziglang>=0.13", 'tomli; python_version < "3.11"']
-build-backend = "setuptools.build_meta"
+build-backend = "_zang_build"
+backend-path = ["."]
 
 [project]
 name = "{{ name }}"
@@ -13,7 +14,7 @@ dependencies = []
 [tool.zang]
 package = "{{ package }}"
 modules = [{% for m in modules %}"{{ m }}"{% if not loop.last %}, {% endif %}{% endfor %}]
-with_c = {{ "true" if with_c else "false" }}
+c-dependencies = []
 
 [dependency-groups]
 dev = [
@@ -21,5 +22,4 @@ dev = [
     "ziglang>=0.13",
     "setuptools>=74.1",
     "pytest>=8.0",
-{% if with_c %}    "conan>=2.0",
-{% endif %}]
+]

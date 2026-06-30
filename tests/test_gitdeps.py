@@ -12,8 +12,8 @@ from zang.gitdeps import Flags, GitDep
 from zang.project import Project
 
 
-def _make_project(tmp_path: Path, with_c: bool = False) -> Project:
-    scaffold.render_project(tmp_path, name="demo", with_c=with_c, python="3.11")
+def _make_project(tmp_path: Path) -> Project:
+    scaffold.render_project(tmp_path, name="demo", python="3.11")
     return Project.load(tmp_path)
 
 

@@ -54,8 +54,8 @@ def recorder(monkeypatch):
     return calls
 
 
-def _make_project(tmp_path: Path, with_c: bool = False) -> Path:
-    scaffold.render_project(tmp_path, name="demo", with_c=with_c, python="3.10")
+def _make_project(tmp_path: Path) -> Path:
+    scaffold.render_project(tmp_path, name="demo", python="3.10")
     return tmp_path
 
 
@@ -190,7 +190,7 @@ def test_test_forwards_mixed_args(tmp_path, monkeypatch, recorder) -> None:
 
 
 def test_build_builds_setup_argv_with_zig_env(tmp_path, monkeypatch, recorder) -> None:
-    _make_project(tmp_path, with_c=False)
+    _make_project(tmp_path)
     monkeypatch.chdir(tmp_path)
     result = runner.invoke(app, ["build"])
     assert result.exit_code == 0, result.output
@@ -205,7 +205,7 @@ def test_build_builds_setup_argv_with_zig_env(tmp_path, monkeypatch, recorder) -
 
 
 def test_build_release_sets_o3(tmp_path, monkeypatch, recorder) -> None:
-    _make_project(tmp_path, with_c=False)
+    _make_project(tmp_path)
     monkeypatch.chdir(tmp_path)
     result = runner.invoke(app, ["build", "--release"])
     assert result.exit_code == 0, result.output
@@ -213,7 +213,7 @@ def test_build_release_sets_o3(tmp_path, monkeypatch, recorder) -> None:
 
 
 def test_build_target_appends_target(tmp_path, monkeypatch, recorder) -> None:
-    _make_project(tmp_path, with_c=False)
+    _make_project(tmp_path)
     monkeypatch.chdir(tmp_path)
     result = runner.invoke(app, ["build", "--target", "aarch64-linux-gnu"])
     assert result.exit_code == 0, result.output
@@ -222,17 +222,16 @@ def test_build_target_appends_target(tmp_path, monkeypatch, recorder) -> None:
     assert env["LDSHARED"].endswith("-target aarch64-linux-gnu")
 
 
-def test_add_c_on_plain_project_errors(tmp_path, monkeypatch, recorder) -> None:
-    _make_project(tmp_path, with_c=False)
+def test_add_c_invalid_reference_errors(tmp_path, monkeypatch, recorder) -> None:
+    _make_project(tmp_path)
     monkeypatch.chdir(tmp_path)
-    result = runner.invoke(app, ["add-c", "zlib/1.3.1"])
+    result = runner.invoke(app, ["add-c", "not-a-valid-ref"])
     assert result.exit_code != 0
-    # must not have shelled out
     assert recorder == []
 
 
 def test_clean_removes_artifacts(tmp_path, monkeypatch) -> None:
-    _make_project(tmp_path, with_c=False)
+    _make_project(tmp_path)
     monkeypatch.chdir(tmp_path)
     # create fake artefacts
     (tmp_path / "build").mkdir()
@@ -261,7 +260,7 @@ def test_new_passes_zig_env_to_uv_sync(tmp_path, monkeypatch, recorder) -> None:
 
 
 def test_info_runs_in_project(tmp_path, monkeypatch, recorder) -> None:
-    _make_project(tmp_path, with_c=False)
+    _make_project(tmp_path)
     monkeypatch.chdir(tmp_path)
     result = runner.invoke(app, ["info"])
     assert result.exit_code == 0, result.output

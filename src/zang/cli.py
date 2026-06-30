@@ -65,10 +65,10 @@ def _load_project() -> Project:
 
 
 def _scaffold_and_setup(
-    root: Path, name: str, with_c: bool, python: str, no_git: bool
+    root: Path, name: str, python: str, no_git: bool
 ) -> None:
     """Render the project, create the venv, sync deps, and init git."""
-    scaffold.render_project(root, name=name, with_c=with_c, python=python)
+    scaffold.render_project(root, name=name, python=python)
     console.print(f"  scaffolded [bold]{name}[/] into [cyan]{root}[/]")
 
     uvtool.venv(root, python=python)
@@ -91,11 +91,6 @@ def _scaffold_and_setup(
 @app.command()
 def new(
     name: str = typer.Argument(..., help="Project name; also the new directory name."),
-    with_c: bool = typer.Option(
-        False,
-        "--with-c/--no-c",
-        help="Enable Conan-managed C/C++ dependencies for the project.",
-    ),
     python: str = typer.Option(
         "3.11",
         "--python",
@@ -117,7 +112,7 @@ def new(
         raise typer.Exit(1)
     root.mkdir(parents=True, exist_ok=True)
     try:
-        _scaffold_and_setup(root, name, with_c, python, no_git)
+        _scaffold_and_setup(root, name, python, no_git)
     except Exception as exc:  # pragma: no cover - surfaced to the user
         err_console.print(f"[bold red]Error:[/] {escape(str(exc))}")
         raise typer.Exit(1)
@@ -130,11 +125,6 @@ def init(
         None,
         "--name",
         help="Project name; defaults to the current directory name.",
-    ),
-    with_c: bool = typer.Option(
-        False,
-        "--with-c/--no-c",
-        help="Enable Conan-managed C/C++ dependencies for the project.",
     ),
     python: str = typer.Option(
         "3.11",
@@ -157,7 +147,7 @@ def init(
         )
         raise typer.Exit(1)
     try:
-        _scaffold_and_setup(root, project_name, with_c, python, no_git)
+        _scaffold_and_setup(root, project_name, python, no_git)
     except Exception as exc:  # pragma: no cover - surfaced to the user
         err_console.print(f"[bold red]Error:[/] {escape(str(exc))}")
         raise typer.Exit(1)
@@ -179,7 +169,7 @@ def build(
 ) -> None:
     """Compile the project's Cython extension(s) in-place using zig."""
     project = _load_project()
-    if project.with_c:
+    if project.c_dependencies:
         console.print("Resolving C/C++ dependencies via Conan...")
         try:
             conan.install(project)
@@ -237,7 +227,7 @@ def dist(
         err_console.print("[bold red]Error:[/] nothing to build (--no-sdist and --no-wheel).")
         raise typer.Exit(1)
     project = _load_project()
-    if project.with_c:
+    if project.c_dependencies:
         console.print("Resolving C/C++ dependencies via Conan...")
         try:
             conan.install(project)
@@ -309,14 +299,8 @@ def add_c(
         ..., help="Conan reference(s) to require, e.g. 'zlib/1.3.1'."
     ),
 ) -> None:
-    """Add Conan C/C++ requirement(s) to ``conanfile.txt`` and re-resolve flags."""
+    """Add Conan C/C++ requirement(s) to ``pyproject.toml`` and re-resolve flags."""
     project = _load_project()
-    if not project.with_c:
-        err_console.print(
-            "[bold red]Error:[/] this project was not created with C/C++ support "
-            "(with_c = false). Recreate it with 'zang new <name> --with-c'."
-        )
-        raise typer.Exit(1)
     invalid = [lib for lib in libs if not conan.is_valid_reference(lib)]
     if invalid:
         err_console.print(
@@ -324,20 +308,16 @@ def add_c(
             "Use the form [cyan]name/version[@user/channel][/], e.g. [cyan]zlib/1.3.1[/]."
         )
         raise typer.Exit(1)
-    # Snapshot so a failed install (e.g. a nonexistent package) cannot leave a
-    # broken requirement wedged in conanfile.txt.
-    conanfile = conan.conanfile_path(project)
-    snapshot = conanfile.read_text(encoding="utf-8") if conanfile.is_file() else None
+    snapshot = conan.read_c_deps(project)
     try:
         conan.add_requires(project, libs)
         console.print(f"Added Conan requirement(s): {', '.join(libs)}")
         console.print("Resolving C/C++ dependencies via Conan (building with zig)...")
         conan.install(project)
     except Exception as exc:
-        if snapshot is not None:
-            conanfile.write_text(snapshot, encoding="utf-8")
+        conan.write_c_deps(project, snapshot)
         err_console.print(f"[bold red]Error:[/] {escape(str(exc))}")
-        err_console.print("[yellow]Reverted conanfile.txt; no changes were kept.[/]")
+        err_console.print("[yellow]Reverted pyproject.toml; no changes were kept.[/]")
         raise typer.Exit(1)
     console.print("[bold green]Resolved C/C++ flags.[/]")
 
@@ -348,14 +328,8 @@ def remove_c(
         ..., help="Conan reference(s) to remove from the requirements."
     ),
 ) -> None:
-    """Remove Conan C/C++ requirement(s) from ``conanfile.txt`` and re-resolve flags."""
+    """Remove Conan C/C++ requirement(s) from ``pyproject.toml`` and re-resolve flags."""
     project = _load_project()
-    if not project.with_c:
-        err_console.print(
-            "[bold red]Error:[/] this project was not created with C/C++ support "
-            "(with_c = false)."
-        )
-        raise typer.Exit(1)
     try:
         conan.remove_requires(project, libs)
         console.print(f"Removed Conan requirement(s): {', '.join(libs)}")
@@ -547,7 +521,7 @@ def info() -> None:
     cfg.add_row("root", str(project.root))
     cfg.add_row("package", project.package)
     cfg.add_row("modules", ", ".join(project.modules) or "(none)")
-    cfg.add_row("with_c", str(project.with_c).lower())
+    cfg.add_row("c-dependencies", ", ".join(project.c_dependencies) or "(none)")
     cfg.add_row(
         "sources",
         ", ".join(str(p.relative_to(project.root)) for p in project.module_sources()),

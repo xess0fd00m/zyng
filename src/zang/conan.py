@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Sequence
 
 from zang import uvtool
-from zang.project import Project
+from zang.project import Project, update_c_dependencies
 
 #: Conan working directory relative to the project root.
 CONAN_OUTPUT_FOLDER = ".zang/conan"
@@ -56,15 +56,8 @@ class Flags:
     libraries: List[str] = field(default_factory=list)
 
 
-def _conanfile_path(project: Project) -> Path:
-    """Absolute path to the project's ``conanfile.txt``."""
-    return project.root / "conanfile.txt"
-
-
-def conanfile_path(project: Project) -> Path:
-    """Public accessor for the project's ``conanfile.txt`` path."""
-    return _conanfile_path(project)
-
+#: Generated conanfile.txt inside the Conan working dir (never user-committed).
+GENERATED_CONANFILE = f"{CONAN_OUTPUT_FOLDER}/conanfile.txt"
 
 #: A Conan recipe reference: ``name/version`` with an optional ``@user/channel``.
 _REFERENCE_RE = re.compile(
@@ -81,56 +74,28 @@ def is_valid_reference(ref: str) -> bool:
     return bool(_REFERENCE_RE.match(ref.strip()))
 
 
-def _read_requires(path: Path) -> List[str]:
-    """Return the ``[requires]`` entries from a ``conanfile.txt`` (or [])."""
-    if not path.is_file():
-        return []
-    requires: List[str] = []
-    in_section = False
-    for raw in path.read_text(encoding="utf-8").splitlines():
-        line = raw.strip()
-        if line.startswith("[") and line.endswith("]"):
-            in_section = line.lower() == "[requires]"
-            continue
-        if in_section and line and not line.startswith("#"):
-            requires.append(line)
-    return requires
+def read_c_deps(project: Project) -> List[str]:
+    """Return the current ``c-dependencies`` list from ``pyproject.toml``."""
+    from zang.project import read_zang_table
+
+    table = read_zang_table(project.pyproject_path)
+    return [str(d) for d in table.get("c-dependencies", [])]
 
 
-def _write_requires(path: Path, requires: Sequence[str]) -> None:
-    """Rewrite the ``[requires]`` section of ``conanfile.txt`` in place.
+def write_c_deps(project: Project, deps: Sequence[str]) -> None:
+    """Overwrite ``c-dependencies`` in ``pyproject.toml`` with ``deps``."""
+    update_c_dependencies(project.pyproject_path, list(deps))
 
-    Other sections of the file are preserved verbatim.
+
+def _generate_conanfile(project: Project, deps: Sequence[str]) -> None:
+    """Write a transient ``conanfile.txt`` into ``.zang/conan/``.
+
+    Generated at resolve-time from ``c-dependencies``; never committed.
     """
-    lines = (
-        path.read_text(encoding="utf-8").splitlines()
-        if path.is_file()
-        else ["[requires]", "", "[generators]"]
-    )
-    out: List[str] = []
-    i = 0
-    n = len(lines)
-    replaced = False
-    while i < n:
-        stripped = lines[i].strip()
-        if stripped.lower() == "[requires]":
-            out.append(lines[i])
-            for req in requires:
-                out.append(req)
-            replaced = True
-            i += 1
-            # skip the old body of [requires] up to the next section
-            while i < n and not (
-                lines[i].strip().startswith("[") and lines[i].strip().endswith("]")
-            ):
-                i += 1
-        else:
-            out.append(lines[i])
-            i += 1
-    if not replaced:
-        section = ["[requires]", *requires, ""]
-        out = section + out
-    path.write_text("\n".join(out) + "\n", encoding="utf-8")
+    output_folder = project.root / CONAN_OUTPUT_FOLDER
+    output_folder.mkdir(parents=True, exist_ok=True)
+    lines = ["[requires]"] + list(deps) + ["", "[generators]", ""]
+    (output_folder / "conanfile.txt").write_text("\n".join(lines), encoding="utf-8")
 
 
 def ensure_conan(project: Project) -> None:
@@ -157,11 +122,10 @@ def _has_conan(project: Project) -> bool:
 
 
 def add_requires(project: Project, libs: Sequence[str]) -> None:
-    """Add ``libs`` (Conan references) to the project's ``conanfile.txt``.
+    """Add ``libs`` to ``c-dependencies`` in ``pyproject.toml``.
 
     Raises:
-        ValueError: If any reference is not a valid ``name/version`` form; the
-            file is left untouched in that case (validated before any write).
+        ValueError: If any reference is not a valid ``name/version`` form.
     """
     invalid = [lib for lib in libs if not is_valid_reference(lib)]
     if invalid:
@@ -170,20 +134,17 @@ def add_requires(project: Project, libs: Sequence[str]) -> None:
             + ", ".join(invalid)
             + ". Use the form name/version[@user/channel], e.g. zlib/1.3.1."
         )
-    path = _conanfile_path(project)
-    current = _read_requires(path)
+    current = read_c_deps(project)
     for lib in libs:
         if lib not in current:
             current.append(lib)
-    _write_requires(path, current)
+    write_c_deps(project, current)
 
 
 def remove_requires(project: Project, libs: Sequence[str]) -> None:
-    """Remove ``libs`` (Conan references) from the project's ``conanfile.txt``."""
-    path = _conanfile_path(project)
+    """Remove ``libs`` from ``c-dependencies`` in ``pyproject.toml``."""
     drop = set(libs)
-    current = [r for r in _read_requires(path) if r not in drop]
-    _write_requires(path, current)
+    write_c_deps(project, [r for r in read_c_deps(project) if r not in drop])
 
 
 def _is_usable_dir(value: str) -> bool:
@@ -283,6 +244,8 @@ def install(project: Project) -> Flags:
         subprocess.CalledProcessError: If the conan install fails.
     """
     ensure_conan(project)
+    deps = read_c_deps(project)
+    _generate_conanfile(project, deps)
     output_folder = project.root / CONAN_OUTPUT_FOLDER
     output_folder.mkdir(parents=True, exist_ok=True)
     json_path = output_folder / "graph.json"
@@ -301,7 +264,7 @@ def install(project: Project) -> Flags:
         [
             "conan",
             "install",
-            ".",
+            GENERATED_CONANFILE,
             f"--output-folder={CONAN_OUTPUT_FOLDER}",
             "--build=missing",
             "-c",

@@ -59,6 +59,7 @@ def render_project(dest: Path, name: str, python: str) -> None:
         "README.md.j2": dest / "README.md",
         "package_init.py.j2": src_dir / "__init__.py",
         "module.pyx.j2": src_dir / f"{DEFAULT_MODULE}.pyx",
+        "test_core.py.j2": dest / "tests" / "test_core.py",
     }
 
     for template_name, out_path in outputs.items():

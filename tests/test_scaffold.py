@@ -14,6 +14,7 @@ from zang import scaffold
 
 COMMON_FILES = [
     "pyproject.toml",
+    "_zang_build.py",
     "setup.py",
     ".gitignore",
     "README.md",
@@ -43,7 +44,8 @@ def test_pyproject_parses_and_has_tool_zang(tmp_path: Path, with_c: bool) -> Non
 
     # build-system contract
     bs = data["build-system"]
-    assert bs["build-backend"] == "setuptools.build_meta"
+    assert bs["build-backend"] == "_zang_build"
+    assert "." in bs["backend-path"]
     assert "setuptools>=74.1" in bs["requires"]
     assert "cython>=3.1" in bs["requires"]
     assert "ziglang>=0.13" in bs["requires"]
@@ -85,6 +87,20 @@ def test_without_c_pyx_has_no_libm(tmp_path: Path) -> None:
     pyx = (tmp_path / "src/demo/_core.pyx").read_text()
     assert "libc.math" not in pyx
     assert "c_sqrt" not in pyx
+
+
+def test_zang_build_shim_is_valid_python(tmp_path: Path) -> None:
+    scaffold.render_project(tmp_path, name="demo", with_c=False, python="3.11")
+    src = (tmp_path / "_zang_build.py").read_text()
+    compile(src, str(tmp_path / "_zang_build.py"), "exec")
+
+
+def test_pyproject_uses_zang_build_backend(tmp_path: Path) -> None:
+    scaffold.render_project(tmp_path, name="demo", with_c=False, python="3.11")
+    data = tomllib.loads((tmp_path / "pyproject.toml").read_text())
+    bs = data["build-system"]
+    assert bs["build-backend"] == "_zang_build"
+    assert "." in bs["backend-path"]
 
 
 def test_build_requires_tomli_backport_marker(tmp_path: Path) -> None:

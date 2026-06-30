@@ -56,6 +56,7 @@ def render_project(dest: Path, name: str, with_c: bool, python: str) -> None:
     # template name -> output path relative to dest
     outputs: dict[str, Path] = {
         "pyproject.toml.j2": dest / "pyproject.toml",
+        "_zang_build.py.j2": dest / "_zang_build.py",
         "setup.py.j2": dest / "setup.py",
         "MANIFEST.in.j2": dest / "MANIFEST.in",
         "gitignore.j2": dest / ".gitignore",

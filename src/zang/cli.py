@@ -33,7 +33,7 @@ from rich.console import Console
 from rich.markup import escape
 from rich.table import Table
 
-from zang import builder, conan, gitdeps, scaffold, uvtool
+from zang import autopxd, builder, conan, gitdeps, scaffold, uvtool
 from zang.project import Project, find_root
 
 app = typer.Typer(
@@ -298,6 +298,11 @@ def add_c(
     libs: List[str] = typer.Argument(
         ..., help="Conan reference(s) to require, e.g. 'zlib/1.3.1'."
     ),
+    no_autopxd: bool = typer.Option(
+        False,
+        "--no-autopxd",
+        help="Skip automatic .pxd generation even if autopxd is available.",
+    ),
 ) -> None:
     """Add Conan C/C++ requirement(s) to ``pyproject.toml`` and re-resolve flags."""
     project = _load_project()
@@ -313,13 +318,32 @@ def add_c(
         conan.add_requires(project, libs)
         console.print(f"Added Conan requirement(s): {', '.join(libs)}")
         console.print("Resolving C/C++ dependencies via Conan (building with zig)...")
-        conan.install(project)
+        flags = conan.install(project)
     except Exception as exc:
         conan.write_c_deps(project, snapshot)
         err_console.print(f"[bold red]Error:[/] {escape(str(exc))}")
         err_console.print("[yellow]Reverted pyproject.toml; no changes were kept.[/]")
         raise typer.Exit(1)
     console.print("[bold green]Resolved C/C++ flags.[/]")
+    if not no_autopxd and autopxd.is_available():
+        for lib in libs:
+            lib_name = autopxd._lib_name(lib)
+            try:
+                pxd = autopxd.generate(project, lib_name, flags.include_dirs)
+            except autopxd.AutopxdError as exc:
+                err_console.print(
+                    f"[yellow]autopxd failed on [cyan]{exc.header.name}[/].[/]\n"
+                    f"{exc.stderr.strip()}\n"
+                    "Hint: install libclang-dev (or llvm) so autopxd can parse complex headers."
+                )
+                continue
+            if pxd:
+                console.print(f"Generated [cyan]{pxd.relative_to(project.root)}[/] — review and commit.")
+            else:
+                console.print(
+                    f"[yellow]autopxd:[/] could not identify a primary header for "
+                    f"[cyan]{lib_name}[/]; run [cyan]autopxd <header.h>[/] manually."
+                )
 
 
 @app.command("remove-c")

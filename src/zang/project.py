@@ -37,12 +37,15 @@ class Project:
         package: Import package name (``src/<package>/``).
         modules: Cython module names (each compiled to ``<package>.<module>``).
         with_c: Whether Conan C/C++ dependencies are enabled.
+        c_dependencies: Conan package references (``name/version``) declared
+            under ``[tool.zang]`` in ``pyproject.toml``.
     """
 
     root: Path
     package: str
     modules: List[str] = field(default_factory=list)
     with_c: bool = False
+    c_dependencies: List[str] = field(default_factory=list)
 
     @classmethod
     def find(cls, start: Optional[Path] = None) -> "Project":
@@ -74,7 +77,14 @@ class Project:
         package = str(table["package"])
         modules = [str(m) for m in table.get("modules", ["_core"])]
         with_c = bool(table.get("with_c", False))
-        return cls(root=root, package=package, modules=modules, with_c=with_c)
+        c_dependencies = [str(d) for d in table.get("c-dependencies", [])]
+        return cls(
+            root=root,
+            package=package,
+            modules=modules,
+            with_c=with_c,
+            c_dependencies=c_dependencies,
+        )
 
     @property
     def pyproject_path(self) -> Path:
@@ -147,6 +157,29 @@ def read_zang_table(pyproject: Path) -> Mapping[str, Any]:
         raise FileNotFoundError(
             f"{pyproject} has no [tool.zang] table."
         ) from exc
+
+
+def update_c_dependencies(pyproject: Path, deps: List[str]) -> None:
+    """Overwrite the ``c-dependencies`` list in ``[tool.zang]`` in place.
+
+    Args:
+        pyproject: Path to ``pyproject.toml``.
+        deps: New list of Conan references to persist.
+    """
+    pyproject = Path(pyproject)
+    doc = tomlkit.parse(pyproject.read_text(encoding="utf-8"))
+    tool = doc.get("tool")
+    if tool is None:
+        tool = tomlkit.table(is_super_table=True)
+        doc["tool"] = tool
+    zang = tool.get("zang")
+    if zang is None:
+        zang = tomlkit.table()
+        tool["zang"] = zang
+    arr = tomlkit.array()
+    arr.extend(deps)
+    zang["c-dependencies"] = arr
+    pyproject.write_text(tomlkit.dumps(doc), encoding="utf-8")
 
 
 def write_zang_table(pyproject: Path, data: Mapping[str, Any]) -> None:

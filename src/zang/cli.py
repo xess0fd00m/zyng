@@ -309,7 +309,7 @@ def add_c(
         ..., help="Conan reference(s) to require, e.g. 'zlib/1.3.1'."
     ),
 ) -> None:
-    """Add Conan C/C++ requirement(s) to ``conanfile.txt`` and re-resolve flags."""
+    """Add Conan C/C++ requirement(s) to ``pyproject.toml`` and re-resolve flags."""
     project = _load_project()
     if not project.with_c:
         err_console.print(
@@ -325,19 +325,17 @@ def add_c(
         )
         raise typer.Exit(1)
     # Snapshot so a failed install (e.g. a nonexistent package) cannot leave a
-    # broken requirement wedged in conanfile.txt.
-    conanfile = conan.conanfile_path(project)
-    snapshot = conanfile.read_text(encoding="utf-8") if conanfile.is_file() else None
+    # broken requirement wedged in pyproject.toml.
+    snapshot = conan.read_c_deps(project)
     try:
         conan.add_requires(project, libs)
         console.print(f"Added Conan requirement(s): {', '.join(libs)}")
         console.print("Resolving C/C++ dependencies via Conan (building with zig)...")
         conan.install(project)
     except Exception as exc:
-        if snapshot is not None:
-            conanfile.write_text(snapshot, encoding="utf-8")
+        conan.write_c_deps(project, snapshot)
         err_console.print(f"[bold red]Error:[/] {escape(str(exc))}")
-        err_console.print("[yellow]Reverted conanfile.txt; no changes were kept.[/]")
+        err_console.print("[yellow]Reverted pyproject.toml; no changes were kept.[/]")
         raise typer.Exit(1)
     console.print("[bold green]Resolved C/C++ flags.[/]")
 
@@ -348,7 +346,7 @@ def remove_c(
         ..., help="Conan reference(s) to remove from the requirements."
     ),
 ) -> None:
-    """Remove Conan C/C++ requirement(s) from ``conanfile.txt`` and re-resolve flags."""
+    """Remove Conan C/C++ requirement(s) from ``pyproject.toml`` and re-resolve flags."""
     project = _load_project()
     if not project.with_c:
         err_console.print(

@@ -11,7 +11,10 @@ Template -> output mapping (relative to project root):
     module.pyx.j2       -> src/<package>/_core.pyx
     gitignore.j2        -> .gitignore
     README.md.j2        -> README.md
-    conanfile.txt.j2    -> conanfile.txt        (only when with_c is True)
+
+When ``with_c`` is True, ``c-dependencies = []`` is written into ``[tool.zang]``
+in ``pyproject.toml``. A transient ``conanfile.txt`` is generated at resolve-time
+inside ``.zang/conan/`` and is never committed by the user.
 """
 
 from __future__ import annotations
@@ -47,7 +50,6 @@ def render_project(dest: Path, name: str, with_c: bool, python: str) -> None:
         "python": python,
         "with_c": with_c,
         "modules": modules,
-        "requires": [],
     }
 
     src_dir = dest / "src" / package
@@ -63,8 +65,6 @@ def render_project(dest: Path, name: str, with_c: bool, python: str) -> None:
         "package_init.py.j2": src_dir / "__init__.py",
         "module.pyx.j2": src_dir / f"{DEFAULT_MODULE}.pyx",
     }
-    if with_c:
-        outputs["conanfile.txt.j2"] = dest / "conanfile.txt"
 
     for template_name, out_path in outputs.items():
         out_path.parent.mkdir(parents=True, exist_ok=True)

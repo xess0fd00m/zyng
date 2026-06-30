@@ -29,11 +29,10 @@ def test_render_project_file_set(tmp_path: Path, with_c: bool) -> None:
     for rel in COMMON_FILES:
         assert (tmp_path / rel).is_file(), f"missing {rel}"
 
-    conanfile = tmp_path / "conanfile.txt"
-    if with_c:
-        assert conanfile.is_file(), "conanfile.txt must exist when with_c=True"
-    else:
-        assert not conanfile.exists(), "conanfile.txt must NOT exist when with_c=False"
+    assert not (tmp_path / "conanfile.txt").exists(), "conanfile.txt must never be scaffolded"
+    data = tomllib.loads((tmp_path / "pyproject.toml").read_text())
+    has_c_deps = "c-dependencies" in data["tool"]["zang"]
+    assert has_c_deps is with_c, "c-dependencies present iff with_c"
 
 
 @pytest.mark.parametrize("with_c", [False, True])
@@ -53,6 +52,8 @@ def test_pyproject_parses_and_has_tool_zang(tmp_path: Path, with_c: bool) -> Non
     assert zang["package"] == "demo"
     assert zang["modules"] == ["_core"]
     assert zang["with_c"] is with_c
+    if with_c:
+        assert zang["c-dependencies"] == []
 
     # requires-python reflects the python arg
     assert data["project"]["requires-python"] == ">=3.11"
@@ -104,11 +105,10 @@ def test_generated_setup_py_has_tomli_fallback(tmp_path: Path) -> None:
     assert "import tomli" in src
 
 
-def test_conanfile_has_requires_section(tmp_path: Path) -> None:
+def test_c_dependencies_key_is_empty_list(tmp_path: Path) -> None:
     scaffold.render_project(tmp_path, name="demo", with_c=True, python="3.10")
-    text = (tmp_path / "conanfile.txt").read_text()
-    assert "[requires]" in text
-    assert "[generators]" in text
+    data = tomllib.loads((tmp_path / "pyproject.toml").read_text())
+    assert data["tool"]["zang"]["c-dependencies"] == []
 
 
 def test_package_dir_named_after_slug(tmp_path: Path) -> None:

@@ -48,6 +48,15 @@ def _find_header(lib_name: str, include_dirs: List[str]) -> Optional[Path]:
     return None
 
 
+class AutopxdError(Exception):
+    """Raised when autopxd finds the header but exits non-zero."""
+
+    def __init__(self, header: Path, stderr: str) -> None:
+        self.header = header
+        self.stderr = stderr
+        super().__init__(f"autopxd failed on {header}: {stderr[:200]}")
+
+
 def generate(
     project: Project,
     lib_name: str,
@@ -56,8 +65,10 @@ def generate(
     """Run ``autopxd`` on the primary header and write ``<lib_name>.pxd``.
 
     Output goes to ``src/<package>/<lib_name>.pxd`` alongside the ``.pyx``
-    sources. Returns the written path, or None if autopxd is unavailable,
-    the header cannot be identified, or autopxd exits non-zero.
+    sources. Returns the written path, or None if the header cannot be
+    identified. Raises :exc:`AutopxdError` when autopxd is found but exits
+    non-zero (so callers can show a targeted message rather than "header not
+    found").
 
     Args:
         project: The active zang project.
@@ -65,19 +76,22 @@ def generate(
         include_dirs: Resolved include directories from Conan flags.
 
     Returns:
-        The path of the written ``.pxd`` file, or None.
+        The path of the written ``.pxd`` file, or None when header is absent.
+
+    Raises:
+        AutopxdError: autopxd found the header but failed to process it.
     """
     header = _find_header(lib_name, include_dirs)
     if header is None:
         return None
 
-    result = subprocess.run(
-        ["autopxd", str(header)],
-        capture_output=True,
-        text=True,
-    )
+    argv = ["autopxd", str(header)]
+    for d in include_dirs:
+        argv += ["-I", d]
+
+    result = subprocess.run(argv, capture_output=True, text=True)
     if result.returncode != 0:
-        return None
+        raise AutopxdError(header, result.stderr)
 
     out = project.src_dir / f"{lib_name}.pxd"
     out.write_text(result.stdout, encoding="utf-8")

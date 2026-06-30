@@ -20,6 +20,7 @@ EXPECTED_FILES = [
     "README.md",
     "src/demo/__init__.py",
     "src/demo/_core.pyx",
+    "tests/test_core.py",
 ]
 
 
@@ -65,6 +66,14 @@ def test_zang_build_shim_is_valid_python(tmp_path: Path) -> None:
     scaffold.render_project(tmp_path, name="demo", python="3.11")
     src = (tmp_path / "_zang_build.py").read_text()
     compile(src, str(tmp_path / "_zang_build.py"), "exec")
+
+
+def test_sample_test_is_valid_python(tmp_path: Path) -> None:
+    scaffold.render_project(tmp_path, name="demo", python="3.11")
+    src = (tmp_path / "tests/test_core.py").read_text()
+    compile(src, str(tmp_path / "tests/test_core.py"), "exec")
+    assert "hello" in src
+    assert "c_sqrt" in src
 
 
 def test_pyx_has_libc_and_c_sqrt(tmp_path: Path) -> None:

@@ -106,7 +106,7 @@ def test_generate_returns_none_when_header_missing(
     assert out is None
 
 
-def test_generate_returns_none_on_autopxd_failure(
+def test_generate_raises_autopxd_error_on_failure(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     project = _make_project(tmp_path)
@@ -119,8 +119,35 @@ def test_generate_returns_none_on_autopxd_failure(
     monkeypatch.setattr(
         subprocess,
         "run",
-        lambda *a, **k: subprocess.CompletedProcess(a, 1, stdout="", stderr="error"),
+        lambda *a, **k: subprocess.CompletedProcess(a, 1, stdout="", stderr="libclang not available"),
     )
 
-    out = autopxd.generate(project, "zlib", [str(inc)])
-    assert out is None
+    with pytest.raises(autopxd.AutopxdError) as exc_info:
+        autopxd.generate(project, "zlib", [str(inc)])
+    assert exc_info.value.header.name == "zlib.h"
+    assert "libclang" in exc_info.value.stderr
+
+
+def test_generate_passes_include_dirs_to_autopxd(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    project = _make_project(tmp_path)
+    inc = tmp_path / "include"
+    inc.mkdir()
+    (inc / "zlib.h").write_text("/* zlib */")
+
+    import subprocess
+
+    captured: list = []
+
+    def fake_run(argv, **kwargs):
+        captured.append(argv)
+        return subprocess.CompletedProcess(argv, 0, stdout="cdef extern from 'zlib.h': pass\n", stderr="")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    autopxd.generate(project, "zlib", [str(inc)])
+
+    assert captured, "subprocess.run not called"
+    argv = captured[0]
+    assert "-I" in argv
+    assert str(inc) in argv

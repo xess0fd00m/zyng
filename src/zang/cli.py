@@ -328,7 +328,15 @@ def add_c(
     if not no_autopxd and autopxd.is_available():
         for lib in libs:
             lib_name = autopxd._lib_name(lib)
-            pxd = autopxd.generate(project, lib_name, flags.include_dirs)
+            try:
+                pxd = autopxd.generate(project, lib_name, flags.include_dirs)
+            except autopxd.AutopxdError as exc:
+                err_console.print(
+                    f"[yellow]autopxd failed on [cyan]{exc.header.name}[/].[/]\n"
+                    f"{exc.stderr.strip()}\n"
+                    "Hint: install libclang-dev (or llvm) so autopxd can parse complex headers."
+                )
+                continue
             if pxd:
                 console.print(f"Generated [cyan]{pxd.relative_to(project.root)}[/] — review and commit.")
             else:

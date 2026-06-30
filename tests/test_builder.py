@@ -1,0 +1,70 @@
+"""Unit tests for the zig compiler env contract (zang.builder.zig_env)."""
+
+from __future__ import annotations
+
+import pytest
+
+from zang import builder
+
+
+def test_default_env_contract(monkeypatch) -> None:
+    monkeypatch.setattr(builder.sys, "platform", "linux")
+    env = builder.zig_env()
+    assert env["CC"] == "python -m ziglang cc"
+    assert env["CXX"] == "python -m ziglang c++"
+    assert env["LDSHARED"] == "python -m ziglang cc -shared"
+    assert env["AR"] == "python -m ziglang ar"
+    assert env["CFLAGS"] == "-O2"
+    # exactly these keys, nothing else
+    assert set(env) == {"CC", "CXX", "LDSHARED", "AR", "CFLAGS"}
+
+
+def test_release_sets_o3(monkeypatch) -> None:
+    monkeypatch.setattr(builder.sys, "platform", "linux")
+    env = builder.zig_env(release=True)
+    assert env["CFLAGS"] == "-O3"
+
+
+def test_debug_sets_o2(monkeypatch) -> None:
+    monkeypatch.setattr(builder.sys, "platform", "linux")
+    assert builder.zig_env(release=False)["CFLAGS"] == "-O2"
+
+
+def test_target_appended_on_cross(monkeypatch) -> None:
+    monkeypatch.setattr(builder.sys, "platform", "linux")
+    env = builder.zig_env(target="aarch64-linux-gnu")
+    assert env["CC"] == "python -m ziglang cc -target aarch64-linux-gnu"
+    assert env["CXX"] == "python -m ziglang c++ -target aarch64-linux-gnu"
+    assert env["LDSHARED"] == "python -m ziglang cc -shared -target aarch64-linux-gnu"
+    # AR is not retargeted
+    assert env["AR"] == "python -m ziglang ar"
+
+
+def test_no_target_no_target_flag(monkeypatch) -> None:
+    monkeypatch.setattr(builder.sys, "platform", "linux")
+    env = builder.zig_env()
+    assert "-target" not in env["CC"]
+    assert "-target" not in env["LDSHARED"]
+
+
+def test_macos_branch_adds_dynamic_lookup(monkeypatch) -> None:
+    monkeypatch.setattr(builder.sys, "platform", "darwin")
+    env = builder.zig_env()
+    assert env["LDSHARED"].endswith("-undefined dynamic_lookup")
+    assert "-shared" in env["LDSHARED"]
+    # CC / CXX are not given the macOS linker flag
+    assert "dynamic_lookup" not in env["CC"]
+    assert "dynamic_lookup" not in env["CXX"]
+
+
+def test_macos_branch_with_target(monkeypatch) -> None:
+    monkeypatch.setattr(builder.sys, "platform", "darwin")
+    env = builder.zig_env(target="aarch64-macos")
+    # both the cross target and the macOS lazy-lookup flags appear
+    assert "-target aarch64-macos" in env["LDSHARED"]
+    assert env["LDSHARED"].endswith("-undefined dynamic_lookup")
+
+
+def test_non_macos_has_no_dynamic_lookup(monkeypatch) -> None:
+    monkeypatch.setattr(builder.sys, "platform", "linux")
+    assert "dynamic_lookup" not in builder.zig_env()["LDSHARED"]

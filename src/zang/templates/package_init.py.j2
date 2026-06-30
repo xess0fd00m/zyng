@@ -1,0 +1,15 @@
+"""{{ name }} -- a Cython package compiled with zig (scaffolded by zang).
+
+The compiled extension lives at ``{{ package }}._core``. Public symbols are
+re-exported here so users can ``from {{ package }} import hello``.
+"""
+
+from __future__ import annotations
+
+from ._core import hello
+
+{% if with_c %}from ._core import c_sqrt
+
+__all__ = ["hello", "c_sqrt"]
+{% else %}__all__ = ["hello"]
+{% endif %}

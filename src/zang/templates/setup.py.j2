@@ -1,0 +1,100 @@
+"""Build script for this Cython project (scaffolded by zang).
+
+This file is intentionally self-contained and reads its configuration at build
+time from ``[tool.zang]`` in ``pyproject.toml`` (via stdlib ``tomllib``), so it
+stays in sync with the project metadata. It is invoked as::
+
+    uv run python setup.py build_ext --inplace
+
+with the compiler environment (CC/CXX/LDSHARED/AR -> zig) supplied by ``zang``.
+
+It supports two build situations:
+
+* **Development / editable** (the ``.pyx`` source is present) -> the ``.pyx`` is
+  cythonized to C and compiled.
+* **Building from an sdist** (only the generated ``.c`` is present) -> the
+  shipped ``.c`` is compiled directly, so the wheel builds without re-running
+  Cython. ``MANIFEST.in`` ships both ``.pyx`` and ``.c`` in the sdist.
+
+C/C++ dependency flags resolved by Conan are passed in via environment
+variables (each ``os.pathsep``-separated):
+
+    ZANG_INCLUDE_DIRS -> Extension.include_dirs
+    ZANG_LIBRARY_DIRS -> Extension.library_dirs
+    ZANG_LIBRARIES    -> Extension.libraries
+"""
+
+import os
+from pathlib import Path
+
+try:  # tomllib is stdlib on Python 3.11+; fall back to tomli on 3.10
+    import tomllib
+except ModuleNotFoundError:  # pragma: no cover
+    import tomli as tomllib
+
+from setuptools import Extension, setup
+
+ROOT = Path(__file__).parent.resolve()
+
+with open(ROOT / "pyproject.toml", "rb") as fh:
+    _pyproject = tomllib.load(fh)
+
+_zang = _pyproject["tool"]["zang"]
+PACKAGE = _zang["package"]
+MODULES = _zang.get("modules", ["_core"])
+
+
+def _env_paths(name):
+    """Read an os.pathsep-separated env var into a clean list."""
+    raw = os.environ.get(name, "")
+    return [part for part in raw.split(os.pathsep) if part]
+
+
+include_dirs = _env_paths("ZANG_INCLUDE_DIRS")
+library_dirs = _env_paths("ZANG_LIBRARY_DIRS")
+libraries = _env_paths("ZANG_LIBRARIES")
+
+
+def _source_for(module):
+    """Return ``(relative_source_path, is_pyx)`` for a module.
+
+    Prefer the ``.pyx`` (needs Cython); fall back to a shipped ``.c`` so wheels
+    build from an sdist without Cython. Raise if neither is present.
+    """
+    rel_pyx = os.path.join("src", PACKAGE, module + ".pyx")
+    rel_c = os.path.join("src", PACKAGE, module + ".c")
+    if (ROOT / rel_pyx).exists():
+        return rel_pyx, True
+    if (ROOT / rel_c).exists():
+        return rel_c, False
+    raise FileNotFoundError(
+        "no source for module '{}': expected {} or {}".format(module, rel_pyx, rel_c)
+    )
+
+
+_sources = [_source_for(module) for module in MODULES]
+
+extensions = [
+    Extension(
+        name="{}.{}".format(PACKAGE, module),
+        sources=[src],
+        include_dirs=include_dirs,
+        library_dirs=library_dirs,
+        libraries=libraries,
+    )
+    for module, (src, _is_pyx) in zip(MODULES, _sources)
+]
+
+if any(is_pyx for _src, is_pyx in _sources):
+    from Cython.Build import cythonize
+
+    ext_modules = cythonize(extensions, language_level="3")
+else:
+    ext_modules = extensions
+
+setup(
+    name=PACKAGE,
+    package_dir={"": "src"},
+    packages=[PACKAGE],
+    ext_modules=ext_modules,
+)

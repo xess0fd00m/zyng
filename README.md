@@ -1,6 +1,6 @@
 <picture align="center">
   <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/xess0fd00m/zang/refs/heads/main/logo.png">
-  <img alt="Pandas Logo" src="https://pandas.pydata.org/static/img/pandas.svg">
+  <img alt="Pandas Logo" src="https://pandas.pydata.org/static/img/pandas.svg" width=500>
 </picture>
 
 --------------------------------

@@ -1,10 +1,15 @@
-<picture align="center">
-  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/xess0fd00m/zang/refs/heads/main/logo.png">
-  <img alt="Pandas Logo" src="https://pandas.pydata.org/static/img/pandas.svg" width=500>
-</picture>
+<p align="center">
+  <picture>
+    <source
+      media="(prefers-color-scheme: dark)"
+      srcset="https://raw.githubusercontent.com/xess0fd00m/zang/refs/heads/main/logo.png">
+    <img
+      alt="Zang Logo"
+      width="500">
+  </picture>
+</p>
 
 --------------------------------
-
 # zang
 
 Scaffold and manage **Cython projects** compiled with **zig** and managed by **uv** — no system C compiler required.

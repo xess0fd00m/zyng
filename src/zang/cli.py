@@ -333,6 +333,11 @@ def add_c(
         err_console.print("[yellow]Reverted pyproject.toml; no changes were kept.[/]")
         raise typer.Exit(1)
     console.print("[bold green]Resolved C/C++ flags.[/]")
+    if not no_autopxd and not autopxd.is_available():
+        console.print(
+            "[dim]Tip: install [cyan]autopxd2[/] ([cyan]pip install autopxd2[/]) "
+            "to auto-generate .pxd declarations.[/]"
+        )
     if not no_autopxd and autopxd.is_available():
         for lib in libs:
             lib_name = autopxd._lib_name(lib)
@@ -437,6 +442,11 @@ def add_git(
         err_console.print("[yellow]Reverted pyproject.toml; no changes were kept.[/]")
         raise typer.Exit(1)
     console.print("[bold green]Git dependency ready.[/]")
+    if not no_autopxd and not autopxd.is_available():
+        console.print(
+            "[dim]Tip: install [cyan]autopxd2[/] ([cyan]pip install autopxd2[/]) "
+            "to auto-generate .pxd declarations.[/]"
+        )
     if not no_autopxd and autopxd.is_available():
         try:
             pxd = autopxd.generate(project, dep_name, flags.include_dirs)

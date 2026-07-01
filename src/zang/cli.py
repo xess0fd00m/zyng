@@ -453,7 +453,7 @@ def add_git(
         except autopxd.AutopxdError as exc:
             err_console.print(
                 f"[yellow]autopxd failed on [cyan]{exc.header.name}[/].[/]\n"
-                f"{exc.stderr.strip()}\n"
+                f"{exc.stderr.strip().splitlines()[-1] if exc.stderr.strip() else ''}\n"
                 "Hint: install libclang-dev (or llvm) so autopxd can parse complex headers."
             )
         else:

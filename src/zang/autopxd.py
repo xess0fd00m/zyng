@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import shutil
 import subprocess
+import tempfile
 from pathlib import Path
 from typing import List, Optional
 
@@ -91,14 +92,42 @@ def generate(
     if header is None:
         return None
 
-    argv = ["autopxd", str(header)]
-    for d in include_dirs:
-        argv += ["-I", d]
+    # autopxd2 opens headers as UTF-8; work around Latin-1 encoded headers
+    # (e.g. author names with umlauts) by writing a UTF-8 temp copy.
+    raw = header.read_bytes()
+    temp_path: Optional[Path] = None
+    try:
+        raw.decode("utf-8")
+        working = header
+    except UnicodeDecodeError:
+        tmp = tempfile.NamedTemporaryFile(
+            suffix=".h",
+            delete=False,
+            mode="w",
+            encoding="utf-8",
+            dir=header.parent,
+            prefix="_zang_",
+        )
+        tmp.write(raw.decode("latin-1"))
+        tmp.close()
+        working = temp_path = Path(tmp.name)
 
-    result = subprocess.run(argv, capture_output=True, text=True)
-    if result.returncode != 0:
-        raise AutopxdError(header, result.stderr)
+    try:
+        argv = ["autopxd", str(working)]
+        for d in include_dirs:
+            argv += ["-I", d]
+
+        result = subprocess.run(argv, capture_output=True, text=True)
+        if result.returncode != 0:
+            raise AutopxdError(header, result.stderr)
+    finally:
+        if temp_path is not None:
+            temp_path.unlink(missing_ok=True)
+
+    pxd_text = result.stdout
+    if temp_path is not None:
+        pxd_text = pxd_text.replace(str(temp_path), str(header))
 
     out = project.src_dir / f"{lib_name}.pxd"
-    out.write_text(result.stdout, encoding="utf-8")
+    out.write_text(pxd_text, encoding="utf-8")
     return out

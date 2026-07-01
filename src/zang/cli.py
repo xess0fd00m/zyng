@@ -390,6 +390,11 @@ def add_git(
         "--ref",
         help="Git branch or commit to check out (e.g. 'main'). Ignored when --tag is given.",
     ),
+    no_autopxd: bool = typer.Option(
+        False,
+        "--no-autopxd",
+        help="Skip automatic .pxd generation even if autopxd is available.",
+    ),
 ) -> None:
     """Add a git repository as a C/C++ dependency and build it with zig.
 
@@ -425,13 +430,30 @@ def add_git(
         gitdeps.add_git_dep(project, dep)
         console.print(f"Added git dependency [bold]{dep_name}[/] ({url})")
         console.print("Cloning and building (this may take a while)...")
-        gitdeps.install(project)
+        flags = gitdeps.install(project)
     except Exception as exc:
         project.pyproject_path.write_text(snapshot, encoding="utf-8")
         err_console.print(f"[bold red]Error:[/] {escape(str(exc))}")
         err_console.print("[yellow]Reverted pyproject.toml; no changes were kept.[/]")
         raise typer.Exit(1)
     console.print("[bold green]Git dependency ready.[/]")
+    if not no_autopxd and autopxd.is_available():
+        try:
+            pxd = autopxd.generate(project, dep_name, flags.include_dirs)
+        except autopxd.AutopxdError as exc:
+            err_console.print(
+                f"[yellow]autopxd failed on [cyan]{exc.header.name}[/].[/]\n"
+                f"{exc.stderr.strip()}\n"
+                "Hint: install libclang-dev (or llvm) so autopxd can parse complex headers."
+            )
+        else:
+            if pxd:
+                console.print(f"Generated [cyan]{pxd.relative_to(project.root)}[/] — review and commit.")
+            else:
+                console.print(
+                    f"[yellow]autopxd:[/] could not identify a primary header for "
+                    f"[cyan]{dep_name}[/]; run [cyan]autopxd <header.h>[/] manually."
+                )
 
 
 @app.command("remove-git")

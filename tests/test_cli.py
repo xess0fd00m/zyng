@@ -340,6 +340,32 @@ def test_add_git_duplicate_name_errors(tmp_path, monkeypatch, fake_gitdeps_insta
     assert result.exit_code != 0
 
 
+def test_add_git_runs_autopxd_when_available(tmp_path, monkeypatch, fake_gitdeps_install) -> None:
+    from zang import autopxd as apxd
+
+    _make_project(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    pxd_path = tmp_path / "src" / "demo" / "zlib.pxd"
+    monkeypatch.setattr(apxd, "is_available", lambda: True)
+    monkeypatch.setattr(apxd, "generate", lambda project, lib_name, include_dirs: pxd_path)
+    result = runner.invoke(app, ["add-git", "https://github.com/madler/zlib"])
+    assert result.exit_code == 0, result.output
+    assert "zlib.pxd" in result.output
+
+
+def test_add_git_no_autopxd_flag_skips_generation(tmp_path, monkeypatch, fake_gitdeps_install) -> None:
+    from zang import autopxd as apxd
+
+    _make_project(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    called = []
+    monkeypatch.setattr(apxd, "is_available", lambda: True)
+    monkeypatch.setattr(apxd, "generate", lambda *a, **kw: called.append(1) or None)
+    result = runner.invoke(app, ["add-git", "https://github.com/madler/zlib", "--no-autopxd"])
+    assert result.exit_code == 0, result.output
+    assert not called
+
+
 def test_add_git_reverts_on_install_failure(tmp_path, monkeypatch) -> None:
     from zang import gitdeps as gd
 

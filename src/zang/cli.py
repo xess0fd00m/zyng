@@ -267,6 +267,14 @@ def add(
     ),
 ) -> None:
     """Add Python dependency(ies) to the project (delegates to ``uv add``)."""
+    git_urls = [p for p in packages if gitdeps.is_valid_git_url(p)]
+    if git_urls:
+        for url in git_urls:
+            err_console.print(
+                f"[bold red]Error:[/] {escape(repr(url))} looks like a git repository.\n"
+                "Use [cyan]zang add-git <url>[/] to add a C/C++ git dependency."
+            )
+        raise typer.Exit(1)
     project = _load_project()
     try:
         uvtool.add(project.root, packages, dev=dev)

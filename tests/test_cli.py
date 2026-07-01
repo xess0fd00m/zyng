@@ -138,6 +138,14 @@ def test_add_dev_appends_flag(tmp_path, monkeypatch, recorder) -> None:
     assert recorder[-1]["argv"] == ["uv", "add", "--dev", "pytest", "ruff"]
 
 
+def test_add_rejects_git_url(tmp_path, monkeypatch) -> None:
+    _make_project(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    result = runner.invoke(app, ["add", "https://github.com/madler/zlib"])
+    assert result.exit_code == 1
+    assert "zang add-git" in result.output
+
+
 def test_remove_builds_uv_remove_argv(tmp_path, monkeypatch, recorder) -> None:
     _make_project(tmp_path)
     monkeypatch.chdir(tmp_path)

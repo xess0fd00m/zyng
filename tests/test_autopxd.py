@@ -73,6 +73,17 @@ def test_find_header_missing_returns_none(tmp_path: Path) -> None:
     assert autopxd._find_header("zlib", [str(inc)]) is None
 
 
+def test_find_header_project_in_subdir(tmp_path: Path) -> None:
+    inc = tmp_path / "include"
+    subdir = inc / "libdbf"
+    subdir.mkdir(parents=True)
+    header = subdir / "libdbf.h"
+    header.write_text("/* libdbf */")
+
+    result = autopxd._find_header("libdbf", [str(inc)])
+    assert result == header
+
+
 # ---------------------------------------------------------------------------
 # generate — mocked subprocess
 # ---------------------------------------------------------------------------

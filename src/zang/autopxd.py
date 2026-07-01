@@ -29,13 +29,19 @@ def _find_header(lib_name: str, include_dirs: List[str]) -> Optional[Path]:
     """Locate the primary C header for ``lib_name`` inside ``include_dirs``.
 
     Strategy (in order):
-    1. ``<include_dir>/<lib_name>.h``  — the conventional single-header layout.
-    2. If exactly one ``.h`` file exists across all include dirs, use it.
+    1. ``<include_dir>/<lib_name>.h``         — single-header layout.
+    2. ``<include_dir>/<lib_name>/<lib_name>.h`` — project-in-subdir layout.
+    3. If exactly one ``.h`` file exists across all include dirs, use it.
 
     Returns None when the header is ambiguous or absent.
     """
     for d in include_dirs:
         candidate = Path(d) / f"{lib_name}.h"
+        if candidate.is_file():
+            return candidate
+
+    for d in include_dirs:
+        candidate = Path(d) / lib_name / f"{lib_name}.h"
         if candidate.is_file():
             return candidate
 

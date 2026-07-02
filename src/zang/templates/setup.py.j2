@@ -88,7 +88,12 @@ extensions = [
 if any(is_pyx for _src, is_pyx in _sources):
     from Cython.Build import cythonize
 
-    ext_modules = cythonize(extensions, language_level="3")
+    # Cython's cimport resolution does not implicitly search the directory of
+    # the importing .pyx file, so without this, .pxd files generated next to
+    # the .pyx sources (e.g. by `zang add-c`/`zang add-git` autopxd) could
+    # never be cimported.
+    package_dir = str(ROOT / "src" / PACKAGE)
+    ext_modules = cythonize(extensions, language_level="3", include_path=[package_dir])
 else:
     ext_modules = extensions
 

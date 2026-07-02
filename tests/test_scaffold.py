@@ -99,6 +99,16 @@ def test_generated_setup_py_has_tomli_fallback(tmp_path: Path) -> None:
     assert "import tomli" in src
 
 
+def test_generated_setup_py_adds_package_dir_to_cython_include_path(tmp_path: Path) -> None:
+    """Regression test: without this, .pxd files generated next to .pyx
+    sources (e.g. by autopxd) can never be cimported — cythonize() does not
+    implicitly search the importing file's own directory (see #22)."""
+    scaffold.render_project(tmp_path, name="demo", python="3.10")
+    src = (tmp_path / "setup.py").read_text()
+    assert "include_path" in src
+    assert 'ROOT / "src" / PACKAGE' in src
+
+
 def test_package_dir_named_after_slug(tmp_path: Path) -> None:
     scaffold.render_project(tmp_path, name="My Cool-Lib", python="3.10")
     assert (tmp_path / "src/my_cool_lib/_core.pyx").is_file()

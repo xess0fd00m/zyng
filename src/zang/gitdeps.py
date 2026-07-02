@@ -20,7 +20,11 @@ Build strategy (tried in order for each dep):
     1. CMake  -- detected by the presence of ``CMakeLists.txt`` in the repo root.
        Configured with zig as CC/CXX/AR, ``BUILD_SHARED_LIBS=OFF``,
        ``CMAKE_POSITION_INDEPENDENT_CODE=ON``.
-    2. Header-only fallback -- no ``CMakeLists.txt``; the repo root (or its
+    2. Autotools -- detected by the presence of ``configure``, or
+       ``configure.ac``/``configure.in`` (bootstrapped via ``autoreconf -fi``
+       first). Configured with zig as CC/CXX/AR/RANLIB,
+       ``--enable-static --disable-shared``.
+    3. Header-only fallback -- neither of the above; the repo root (or its
        ``include/`` subdirectory) is added as an include path with no linking.
 
 All artefacts (cloned sources + install trees) live under ``.zang/git/<name>/``.
@@ -231,8 +235,9 @@ def _run_cmd(
 def _zig_compiler_wrappers(project: Project) -> Dict[str, str]:
     """Create zig compiler wrapper scripts in ``.zang/git/bin/``.
 
-    Returns a mapping with keys ``c``, ``cpp``, ``ar`` pointing to the
-    wrapper paths, matching the contract expected by cmake configure calls.
+    Returns a mapping with keys ``c``, ``cpp``, ``ar``, ``ranlib`` pointing to
+    the wrapper paths, matching the contract expected by cmake/autotools
+    configure calls.
     """
     from zang import uvtool
 
@@ -249,6 +254,7 @@ def _zig_compiler_wrappers(project: Project) -> Dict[str, str]:
         ("c", "cc", "zig-cc"),
         ("cpp", "c++", "zig-c++"),
         ("ar", "ar", "zig-ar"),
+        ("ranlib", "ranlib", "zig-ranlib"),
     ):
         p = bindir / fname
         p.write_text(
@@ -318,6 +324,61 @@ def _build_cmake(
     return True
 
 
+def _build_autotools(
+    src_dir: Path,
+    install_dir: Path,
+    wrappers: Dict[str, str],
+) -> bool:
+    """Configure, build and install a GNU Autotools project using zig.
+
+    Returns False if neither a ``configure`` script nor a ``configure.ac``/
+    ``configure.in`` source is present (caller tries the header-only
+    fallback). Raises RuntimeError if required tools are missing or the
+    build fails.
+    """
+    configure = src_dir / "configure"
+    has_configure_source = any(
+        (src_dir / name).exists() for name in ("configure.ac", "configure.in")
+    )
+    if not configure.exists() and not has_configure_source:
+        return False
+
+    if not configure.exists():
+        if not shutil.which("autoreconf"):
+            raise RuntimeError(
+                "autoreconf is required to bootstrap this git dependency's "
+                "configure script but was not found on PATH. Install "
+                "autoconf, automake, and libtool and retry."
+            )
+        _run_cmd(["autoreconf", "-fi"], cwd=src_dir)
+
+    if not shutil.which("make"):
+        raise RuntimeError(
+            "make is required to build this git dependency but was not found "
+            "on PATH. Install make and retry."
+        )
+
+    env = {
+        "CC": wrappers["c"],
+        "CXX": wrappers["cpp"],
+        "AR": wrappers["ar"],
+        "RANLIB": wrappers["ranlib"],
+    }
+    _run_cmd(
+        [
+            str(configure),
+            f"--prefix={install_dir}",
+            "--enable-static",
+            "--disable-shared",
+        ],
+        cwd=src_dir,
+        env=env,
+    )
+    _run_cmd(["make", f"-j{os.cpu_count() or 1}"], cwd=src_dir, env=env)
+    _run_cmd(["make", "install"], cwd=src_dir, env=env)
+    return True
+
+
 def _collect_install_flags(install_dir: Path, flags: Flags) -> None:
     """Pull include/lib dirs and static library names from a cmake install tree."""
     include_dir = install_dir / "include"
@@ -362,7 +423,7 @@ def install(project: Project) -> Flags:
         The combined :class:`Flags` for all git deps.
 
     Raises:
-        RuntimeError: If ``git`` is not on PATH, or a cmake build fails.
+        RuntimeError: If ``git`` is not on PATH, or a cmake/autotools build fails.
         subprocess.CalledProcessError: If a subprocess exits non-zero.
     """
     deps = load_git_deps(project)
@@ -390,6 +451,8 @@ def install(project: Project) -> Flags:
         _clone_or_update(src_dir, dep)
 
         built = _build_cmake(src_dir, install_dir, wrappers)
+        if not built:
+            built = _build_autotools(src_dir, install_dir, wrappers)
         if built:
             _collect_install_flags(install_dir, flags)
         else:

@@ -298,3 +298,43 @@ def test_collect_header_only_fallback_to_root(tmp_path: Path) -> None:
     flags = Flags()
     gitdeps._collect_header_only_flags(tmp_path, flags)
     assert str(tmp_path) in flags.include_dirs
+
+
+_WRAPPERS = {"c": "cc", "cpp": "c++", "ar": "ar", "ranlib": "ranlib"}
+
+
+def test_build_autotools_returns_false_without_configure_source(tmp_path: Path) -> None:
+    src_dir = tmp_path / "src"
+    src_dir.mkdir()
+    result = gitdeps._build_autotools(src_dir, tmp_path / "install", _WRAPPERS)
+    assert result is False
+
+
+@pytest.mark.parametrize("marker", ["configure.ac", "configure.in"])
+def test_build_autotools_bootstraps_when_only_configure_source_present(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, marker: str
+) -> None:
+    src_dir = tmp_path / "src"
+    src_dir.mkdir()
+    (src_dir / marker).write_text("")
+
+    calls: list = []
+    monkeypatch.setattr(gitdeps.shutil, "which", lambda name: f"/usr/bin/{name}")
+
+    def fake_run_cmd(argv, cwd=None, env=None):
+        calls.append([str(a) for a in argv])
+        if argv[0] == "autoreconf":
+            (src_dir / "configure").write_text("#!/bin/sh\n")
+            (src_dir / "configure").chmod(0o755)
+
+    monkeypatch.setattr(gitdeps, "_run_cmd", fake_run_cmd)
+
+    result = gitdeps._build_autotools(src_dir, tmp_path / "install", _WRAPPERS)
+
+    assert result is True
+    assert calls[0] == ["autoreconf", "-fi"]
+    assert calls[1][0] == str(src_dir / "configure")
+    assert "--enable-static" in calls[1]
+    assert "--disable-shared" in calls[1]
+    assert calls[2][:2] == ["make", f"-j{gitdeps.os.cpu_count() or 1}"]
+    assert calls[3] == ["make", "install"]

@@ -84,6 +84,19 @@ def test_find_header_project_in_subdir(tmp_path: Path) -> None:
     assert result == header
 
 
+def test_find_header_case_mismatched_subdir(tmp_path: Path) -> None:
+    """cJSON installs to include/cjson/cJSON.h — subdir casing differs from the
+    dep name, so neither the top-level nor same-case subdir checks match."""
+    inc = tmp_path / "include"
+    subdir = inc / "cjson"
+    subdir.mkdir(parents=True)
+    header = subdir / "cJSON.h"
+    header.write_text("/* cJSON */")
+
+    result = autopxd._find_header("cJSON", [str(inc)])
+    assert result == header
+
+
 # ---------------------------------------------------------------------------
 # generate — mocked subprocess
 # ---------------------------------------------------------------------------

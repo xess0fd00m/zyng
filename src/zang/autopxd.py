@@ -32,7 +32,10 @@ def _find_header(lib_name: str, include_dirs: List[str]) -> Optional[Path]:
     Strategy (in order):
     1. ``<include_dir>/<lib_name>.h``         — single-header layout.
     2. ``<include_dir>/<lib_name>/<lib_name>.h`` — project-in-subdir layout.
-    3. If exactly one ``.h`` file exists across all include dirs, use it.
+    3. A file named ``<lib_name>.h`` (case-insensitive) anywhere under an
+       include dir — covers installs like ``include/cjson/cJSON.h`` where the
+       install dir casing doesn't match the library name.
+    4. If exactly one ``.h`` file exists anywhere under the include dirs, use it.
 
     Returns None when the header is ambiguous or absent.
     """
@@ -46,9 +49,15 @@ def _find_header(lib_name: str, include_dirs: List[str]) -> Optional[Path]:
         if candidate.is_file():
             return candidate
 
+    lower = lib_name.lower()
+    for d in include_dirs:
+        for header in sorted(Path(d).rglob("*.h")):
+            if header.stem.lower() == lower:
+                return header
+
     all_headers: List[Path] = []
     for d in include_dirs:
-        all_headers.extend(Path(d).glob("*.h"))
+        all_headers.extend(Path(d).rglob("*.h"))
     if len(all_headers) == 1:
         return all_headers[0]
 

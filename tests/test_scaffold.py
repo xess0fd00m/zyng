@@ -16,6 +16,7 @@ EXPECTED_FILES = [
     "pyproject.toml",
     "_zang_build.py",
     "setup.py",
+    "setup.cfg",
     "MANIFEST.in",
     ".gitignore",
     "README.md",
@@ -69,6 +70,22 @@ def test_generated_setup_py_compiles(tmp_path: Path) -> None:
     compile(src, str(tmp_path / "setup.py"), "exec")
     assert "package_data" in src
     assert "*.pyi" in src
+
+
+def test_setup_cfg_forces_unix_compiler(tmp_path: Path) -> None:
+    # Windows' distutils defaults to MSVCCompiler, which ignores CC/CXX/
+    # LDSHARED/AR entirely and demands a real MSVC install. Forcing the unix
+    # compiler class via setup.cfg is what lets zig_env() reach zig there too.
+    scaffold.render_project(tmp_path, name="demo", python="3.10")
+    cfg = (tmp_path / "setup.cfg").read_text()
+    assert "[build_ext]" in cfg
+    assert "compiler = unix" in cfg
+
+
+def test_manifest_ships_setup_cfg(tmp_path: Path) -> None:
+    scaffold.render_project(tmp_path, name="demo", python="3.10")
+    manifest = (tmp_path / "MANIFEST.in").read_text()
+    assert "setup.cfg" in manifest
 
 
 def test_zang_build_shim_is_valid_python(tmp_path: Path) -> None:

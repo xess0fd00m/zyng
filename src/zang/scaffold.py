@@ -7,6 +7,7 @@ Template -> output mapping (relative to project root):
     pyproject.toml.j2    -> pyproject.toml
     _zang_build.py.j2    -> _zang_build.py      (PEP 517 zig compiler shim)
     setup.py.j2          -> setup.py
+    setup.cfg.j2         -> setup.cfg           (forces the unix compiler class everywhere)
     MANIFEST.in.j2       -> MANIFEST.in
     package_init.py.j2   -> src/<package>/__init__.py
     module.pyx.j2        -> src/<package>/_core.pyx
@@ -60,6 +61,7 @@ def render_project(dest: Path, name: str, python: str) -> None:
         "pyproject.toml.j2": dest / "pyproject.toml",
         "_zang_build.py.j2": dest / "_zang_build.py",
         "setup.py.j2": dest / "setup.py",
+        "setup.cfg.j2": dest / "setup.cfg",
         "MANIFEST.in.j2": dest / "MANIFEST.in",
         "gitignore.j2": dest / ".gitignore",
         "README.md.j2": dest / "README.md",

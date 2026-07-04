@@ -83,6 +83,7 @@ def venv(cwd: Path, python: Optional[str] = None) -> None:
 def sync(
     cwd: Path,
     dev: bool = True,
+    no_install_project: bool = False,
     env: Optional[Mapping[str, str]] = None,
 ) -> None:
     """Resolve and install dependencies (``uv sync``).
@@ -90,6 +91,13 @@ def sync(
     Args:
         cwd: Project root.
         dev: Include the dev dependency group when True.
+        no_install_project: Skip installing/building the root project itself
+            (``--no-install-project``), syncing only its dependencies. uv
+            captures a custom PEP 517 backend's build output and only shows
+            it on failure, so installing the project normally hides zig's
+            actual compile behind a static spinner; callers that want visible
+            compile output should pass True here and build separately (see
+            :func:`zang.builder.build`).
         env: Environment overrides merged onto ``os.environ`` (e.g. the zig
             compiler env, so the editable build compiles with zig rather than
             the system C compiler).
@@ -97,6 +105,8 @@ def sync(
     argv: List[str] = [UV, "sync"]
     if not dev:
         argv += ["--no-dev"]
+    if no_install_project:
+        argv += ["--no-install-project"]
     _run(argv, cwd=cwd, env=env)
 
 

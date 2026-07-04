@@ -73,19 +73,22 @@ def _scaffold_and_setup(
         )
     else:
         uvtool.venv(root, python=python)
-        # uv sync editable-installs the project, which compiles the Cython
-        # extension. Route that compile through zig (env passes through uv's
-        # build isolation) so scaffolding never touches the system C compiler.
-        # uv captures a custom PEP 517 backend's build output and only shows
-        # it on failure, so a successful build looks like a static/slow
-        # spinner with no detail -- warn that this step can take a while,
-        # especially on a cold zig/Cython cache, so it doesn't read as hung.
-        console.print(
-            "  compiling the extension via zig (this can take a minute on "
-            "a cold cache)..."
-        )
-        uvtool.sync(root, dev=True, env=builder.zig_env())
-        console.print("  created venv and synced dependencies")
+        # Sync build/dev dependencies (cython, ziglang, ...) without also
+        # installing/building the scaffolded project itself: uv shows normal,
+        # visible per-package download progress for this step, whereas
+        # installing the project would route through uv's PEP 517 build path,
+        # which captures a custom backend's output and only surfaces it on
+        # failure -- hiding both the download progress and zig's compile
+        # behind one static spinner.
+        uvtool.sync(root, dev=True, no_install_project=True, env=builder.zig_env())
+        console.print("  installed build dependencies (cython, ziglang)")
+
+        # Compile the extension ourselves via a plain subprocess instead, so
+        # zig's actual compile commands stream live rather than staying
+        # hidden inside uv's captured build step.
+        project = Project.load(root)
+        builder.build(project)
+        console.print("  compiled the extension via zig")
 
     if not no_git:
         if shutil.which("git"):

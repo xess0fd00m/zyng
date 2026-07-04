@@ -255,7 +255,29 @@ def test_new_passes_zig_env_to_uv_sync(tmp_path, monkeypatch, recorder) -> None:
     assert result.exit_code == 0, result.output
     sync_calls = [c for c in recorder if c["argv"][:2] == ["uv", "sync"]]
     assert sync_calls, "expected a `uv sync` call"
+    assert "--no-install-project" in sync_calls[-1]["argv"]
     env = sync_calls[-1]["env"]
+    assert env is not None and env.get("CC") == "python -m ziglang cc", env
+
+
+def test_new_builds_extension_separately_for_visible_progress(
+    tmp_path, monkeypatch, recorder
+) -> None:
+    # uv sync installs the project's own build in a hidden, captured step
+    # (only surfaced on failure) -- zang new instead syncs deps with
+    # --no-install-project (visible download progress) and then builds the
+    # extension itself via a plain `uv run` subprocess, which streams zig's
+    # actual compile commands live.
+    monkeypatch.chdir(tmp_path)
+    result = runner.invoke(app, ["new", "demo", "--no-git"])
+    assert result.exit_code == 0, result.output
+    build_calls = [
+        c
+        for c in recorder
+        if c["argv"] == ["uv", "run", "python", "setup.py", "build_ext", "--inplace"]
+    ]
+    assert build_calls, "expected zang to build the extension itself, not via uv sync"
+    env = build_calls[-1]["env"]
     assert env is not None and env.get("CC") == "python -m ziglang cc", env
 
 
@@ -269,29 +291,31 @@ def test_new_no_sync_skips_venv_and_sync(tmp_path, monkeypatch, recorder) -> Non
     assert (tmp_path / "demo" / "src" / "demo" / "_core.pyx").is_file()
 
 
-def test_new_without_no_sync_still_syncs(tmp_path, monkeypatch, recorder) -> None:
+def test_new_without_no_sync_still_syncs_and_builds(tmp_path, monkeypatch, recorder) -> None:
     monkeypatch.chdir(tmp_path)
     result = runner.invoke(app, ["new", "demo", "--no-git"])
     assert result.exit_code == 0, result.output
     assert any(c["argv"][:2] == ["uv", "venv"] for c in recorder)
     assert any(c["argv"][:2] == ["uv", "sync"] for c in recorder)
+    assert any(c["argv"][:2] == ["uv", "run"] for c in recorder)
 
 
-def test_new_warns_before_slow_build_step(tmp_path, monkeypatch, recorder) -> None:
-    # uv captures a custom PEP 517 backend's build output and only surfaces it
-    # on failure, so a successful (sometimes slow, cold-cache) build looks
-    # like a static spinner with no detail -- zang should set expectations.
+def test_new_reports_progress_for_deps_and_build(tmp_path, monkeypatch, recorder) -> None:
     monkeypatch.chdir(tmp_path)
     result = runner.invoke(app, ["new", "demo", "--no-git"])
     assert result.exit_code == 0, result.output
-    assert "compiling the extension" in result.output.lower()
+    output = result.output.lower()
+    assert "installed build dependencies" in output
+    assert "compiled the extension" in output
 
 
-def test_new_no_sync_skips_slow_build_warning(tmp_path, monkeypatch, recorder) -> None:
+def test_new_no_sync_skips_build_messages(tmp_path, monkeypatch, recorder) -> None:
     monkeypatch.chdir(tmp_path)
     result = runner.invoke(app, ["new", "demo", "--no-git", "--no-sync"])
     assert result.exit_code == 0, result.output
-    assert "compiling the extension" not in result.output.lower()
+    output = result.output.lower()
+    assert "installed build dependencies" not in output
+    assert "compiled the extension" not in output
 
 
 def test_info_runs_in_project(tmp_path, monkeypatch, recorder) -> None:

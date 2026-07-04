@@ -24,6 +24,7 @@ C/C++ dependencies added via ``zang add-c`` are read straight out of
 """
 
 import os
+import sys
 import sysconfig
 from pathlib import Path
 
@@ -79,6 +80,24 @@ for dep in C_DEPENDENCIES:
         library_dirs.append(str(ROOT / dep["lib"]))
     libraries.extend(dep.get("libraries", []))
 
+extra_compile_args = []
+if sys.platform == "win32" and sys.maxsize > 2**32:
+    # CPython's Windows PC/pyconfig.h only ever sets MS_WIN64 (and derives
+    # SIZEOF_VOID_P/SIZEOF_SIZE_T/etc from it) inside an `#ifdef _MSC_VER`
+    # block. zig's default Windows target uses the GNU ABI, which never
+    # defines _MSC_VER, so that whole block -- including the plain `#ifdef
+    # _WIN64` check inside it -- is skipped even though _WIN64 genuinely is
+    # defined (verified: zig's windows-gnu target does define _WIN64/
+    # __SIZEOF_POINTER__==8). pyconfig.h then falls through to its
+    # `#elif defined(MS_WIN32)` branch and hardcodes SIZEOF_VOID_P=4 -- wrong
+    # on every 64-bit build. Cython's own generated sanity check,
+    # `1 / (SIZEOF_VOID_P == sizeof(void*))`, then divides by zero and fails
+    # to compile. Defining MS_WIN64 ourselves activates pyconfig.h's correct
+    # (64-bit) branch directly, without impersonating MSVC anywhere else in
+    # the headers (unlike defining _MSC_VER, which would also flip on
+    # unrelated MSVC-only code paths this compiler can't actually satisfy).
+    extra_compile_args.append("-DMS_WIN64")
+
 
 def _source_for(module):
     """Return ``(relative_source_path, needs_cythonize)`` for a module.
@@ -112,6 +131,7 @@ extensions = [
         include_dirs=include_dirs,
         library_dirs=library_dirs,
         libraries=libraries,
+        extra_compile_args=extra_compile_args,
     )
     for module, (src, _needs_cythonize) in zip(MODULES, _sources)
 ]

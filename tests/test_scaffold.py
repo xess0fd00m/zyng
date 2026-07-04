@@ -72,6 +72,21 @@ def test_generated_setup_py_compiles(tmp_path: Path) -> None:
     assert "*.pyi" in src
 
 
+def test_generated_setup_py_defines_ms_win64_on_windows(tmp_path: Path) -> None:
+    # CPython's Windows pyconfig.h only sets MS_WIN64 (and derives
+    # SIZEOF_VOID_P from it) inside an #ifdef _MSC_VER block. zig's default
+    # windows-gnu target never defines _MSC_VER, so pyconfig.h silently
+    # hardcodes SIZEOF_VOID_P=4 even on a genuine 64-bit build, and Cython's
+    # generated `1 / (SIZEOF_VOID_P == sizeof(void*))` sanity check divides
+    # by zero. Verified directly against CPython 3.11's actual pyconfig.h
+    # logic, cross-compiled with zig: reproduces the exact reported error
+    # without -DMS_WIN64, and compiles clean with it.
+    scaffold.render_project(tmp_path, name="demo", python="3.10")
+    src = (tmp_path / "setup.py").read_text()
+    assert "MS_WIN64" in src
+    assert "extra_compile_args" in src
+
+
 def test_generated_setup_py_blanks_missing_sysconfig_vars(tmp_path: Path) -> None:
     # Windows' sysconfig leaves POSIX/Makefile-only vars like CCSHARED missing
     # entirely (not merely present-with-None), and distutils'

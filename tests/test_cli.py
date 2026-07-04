@@ -259,6 +259,24 @@ def test_new_passes_zig_env_to_uv_sync(tmp_path, monkeypatch, recorder) -> None:
     assert env is not None and env.get("CC") == "python -m ziglang cc", env
 
 
+def test_new_no_sync_skips_venv_and_sync(tmp_path, monkeypatch, recorder) -> None:
+    monkeypatch.chdir(tmp_path)
+    result = runner.invoke(app, ["new", "demo", "--no-git", "--no-sync"])
+    assert result.exit_code == 0, result.output
+    assert recorder == [], "no `uv venv`/`uv sync` calls expected with --no-sync"
+    # files are still rendered
+    assert (tmp_path / "demo" / "pyproject.toml").is_file()
+    assert (tmp_path / "demo" / "src" / "demo" / "_core.pyx").is_file()
+
+
+def test_new_without_no_sync_still_syncs(tmp_path, monkeypatch, recorder) -> None:
+    monkeypatch.chdir(tmp_path)
+    result = runner.invoke(app, ["new", "demo", "--no-git"])
+    assert result.exit_code == 0, result.output
+    assert any(c["argv"][:2] == ["uv", "venv"] for c in recorder)
+    assert any(c["argv"][:2] == ["uv", "sync"] for c in recorder)
+
+
 def test_info_runs_in_project(tmp_path, monkeypatch, recorder) -> None:
     _make_project(tmp_path)
     monkeypatch.chdir(tmp_path)

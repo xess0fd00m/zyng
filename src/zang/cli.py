@@ -59,17 +59,25 @@ def _load_project() -> Project:
         raise typer.Exit(1)
 
 
-def _scaffold_and_setup(root: Path, name: str, python: str, no_git: bool) -> None:
-    """Render the project, create the venv, sync deps, and init git."""
+def _scaffold_and_setup(
+    root: Path, name: str, python: str, no_git: bool, no_sync: bool = False
+) -> None:
+    """Render the project, optionally create the venv, sync deps, and init git."""
     scaffold.render_project(root, name=name, python=python)
     console.print(f"  scaffolded [bold]{name}[/] into [cyan]{root}[/]")
 
-    uvtool.venv(root, python=python)
-    # uv sync editable-installs the project, which compiles the Cython
-    # extension. Route that compile through zig (env passes through uv's build
-    # isolation) so scaffolding never touches the system C compiler.
-    uvtool.sync(root, dev=True, env=builder.zig_env())
-    console.print("  created venv and synced dependencies")
+    if no_sync:
+        console.print(
+            "  skipped venv/sync (--no-sync); run [cyan]zang build[/] or "
+            "[cyan]uv sync[/] when ready"
+        )
+    else:
+        uvtool.venv(root, python=python)
+        # uv sync editable-installs the project, which compiles the Cython
+        # extension. Route that compile through zig (env passes through uv's
+        # build isolation) so scaffolding never touches the system C compiler.
+        uvtool.sync(root, dev=True, env=builder.zig_env())
+        console.print("  created venv and synced dependencies")
 
     if not no_git:
         if shutil.which("git"):
@@ -94,6 +102,11 @@ def new(
         "--no-git",
         help="Do not run 'git init' in the new project.",
     ),
+    no_sync: bool = typer.Option(
+        False,
+        "--no-sync",
+        help="Only render project files; skip 'uv venv'/'uv sync' (no immediate build).",
+    ),
 ) -> None:
     """Create a new Cython project in a new directory ``./<name>/``."""
     root = Path.cwd() / name
@@ -105,7 +118,7 @@ def new(
         raise typer.Exit(1)
     root.mkdir(parents=True, exist_ok=True)
     try:
-        _scaffold_and_setup(root, name, python, no_git)
+        _scaffold_and_setup(root, name, python, no_git, no_sync)
     except Exception as exc:  # pragma: no cover - surfaced to the user
         err_console.print(f"[bold red]Error:[/] {escape(str(exc))}")
         raise typer.Exit(1)

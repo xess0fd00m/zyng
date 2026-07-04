@@ -54,14 +54,18 @@ zang build
 uv run python -c "import demo; print(demo.hello())"
 ```
 
-`zang new` scaffolds a uv-managed project, `zang build` cythonizes and compiles the extension in
-place with zig, and the import loads the freshly built `demo._core` extension module.
+`zang new` scaffolds a uv-managed project, creates its venv, and syncs dependencies -- which
+triggers an immediate editable build, so you know right away the toolchain actually works.
+Pass `--no-sync` to just render the files and skip the venv/build for a faster iteration loop;
+run `zang build` (or `uv sync`) yourself whenever you're ready. `zang build` cythonizes and
+compiles the extension in place with zig, and the import loads the freshly built `demo._core`
+extension module.
 
 ## Command reference
 
 | Command | What it does | Key flags |
 |---------|--------------|-----------|
-| `zang new <name>` | Create a new project in `./<name>/`. | `--python 3.10`, `--no-git` |
+| `zang new <name>` | Create a new project in `./<name>/`. | `--python 3.10`, `--no-git`, `--no-sync` |
 | `zang build` | Cythonize and compile the extension(s) in place using zig. | `--release` (`-O3`), `--target <zig-triple>` |
 | `zang add <pkgs...>` | Add Python dependency(ies) (`uv add`). | `--dev` |
 | `zang remove <pkgs...>` | Remove Python dependency(ies) (`uv remove`). | `--dev` |

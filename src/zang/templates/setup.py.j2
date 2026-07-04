@@ -43,15 +43,18 @@ _config_vars = sysconfig.get_config_vars()
 for _key in ("CFLAGS", "OPT", "BASECFLAGS", "PY_CFLAGS", "PY_CFLAGS_NODIST"):
     _config_vars[_key] = ""
 
-# Some platforms (notably Windows) leave several other config vars unset
-# (None) that distutils' customize_compiler() unconditionally concatenates
-# into command strings -- e.g. `compiler_so = cc_cmd + ' ' + ccshared`, where
-# CCSHARED has no environment-variable override at all (unlike CC/CXX/
-# LDSHARED/AR/ARFLAGS, which zig_env() covers). Blank any remaining None to
-# "" so those concatenations can't raise "can only concatenate str (not
-# NoneType)" before a compiler is ever invoked.
-for _key, _value in list(_config_vars.items()):
-    if _value is None:
+# Some platforms (notably Windows) don't just leave these config vars set to
+# None -- the POSIX/Makefile-only ones (CCSHARED, LDCXXSHARED, SHLIB_SUFFIX)
+# are missing from the dict *entirely*, so a naive "blank existing None
+# values" pass over .items() never touches them (a missing key never shows up
+# in .items()). distutils' customize_compiler() unconditionally concatenates
+# CCSHARED into a command string (`compiler_so = cc_cmd + ' ' + ccshared`)
+# with no environment-variable override available at all -- unlike CC/CXX/
+# LDSHARED/AR/ARFLAGS, which zig_env() already covers. dict.get() returns
+# None for both "present but None" and "missing" alike, so checking that
+# (rather than iterating .items()) is what actually catches the missing case.
+for _key in ("CCSHARED", "LDCXXSHARED", "SHLIB_SUFFIX"):
+    if _config_vars.get(_key) is None:
         _config_vars[_key] = ""
 
 from setuptools import Extension, setup

@@ -39,20 +39,21 @@ def zig_env(target: Optional[str] = None, release: bool = False) -> "dict[str, s
     ``setup.py build_ext`` subprocess. It sets the distutils compiler hooks
     plus optimisation flags:
 
-        CC       = "python -m ziglang cc"
-        CXX      = "python -m ziglang c++"
-        LDSHARED = "python -m ziglang cc -shared"
-        AR       = "python -m ziglang ar"
-        ARFLAGS  = "rcs"
-        CFLAGS   = "-O3" if release else "-O2"
+        CC          = "python -m ziglang cc"
+        CXX         = "python -m ziglang c++"
+        LDSHARED    = "python -m ziglang cc -shared"
+        LDCXXSHARED = "python -m ziglang c++ -shared"
+        AR          = "python -m ziglang ar"
+        ARFLAGS     = "rcs"
+        CFLAGS      = "-O3" if release else "-O2"
 
     When ``target`` is given (cross-compilation), ``-target <triple>`` is
-    appended to CC, CXX and LDSHARED.
+    appended to CC, CXX, LDSHARED and LDCXXSHARED.
 
     macOS caveat:
-        On macOS the distutils default ``LDSHARED`` uses ``-bundle
-        -undefined dynamic_lookup`` rather than ``-shared``. Because we
-        override ``LDSHARED`` wholesale, the override must itself carry
+        On macOS the distutils default ``LDSHARED``/``LDCXXSHARED`` use
+        ``-bundle -undefined dynamic_lookup`` rather than ``-shared``. Because
+        we override both wholesale, the overrides must themselves carry
         ``-undefined dynamic_lookup`` (and zig accepts ``-shared`` there) so
         that Python extension symbols resolve lazily against the host
         interpreter.
@@ -76,20 +77,24 @@ def zig_env(target: Optional[str] = None, release: bool = False) -> "dict[str, s
     cc = _ZIG_CC
     cxx = _ZIG_CXX
     ldshared = f"{_ZIG_CC} -shared"
+    ldcxxshared = f"{_ZIG_CXX} -shared"
 
     if target:
         suffix = f" -target {target}"
         cc += suffix
         cxx += suffix
         ldshared += suffix
+        ldcxxshared += suffix
 
     if sys.platform == "darwin":
         ldshared += " -undefined dynamic_lookup"
+        ldcxxshared += " -undefined dynamic_lookup"
 
     return {
         "CC": cc,
         "CXX": cxx,
         "LDSHARED": ldshared,
+        "LDCXXSHARED": ldcxxshared,
         "AR": _ZIG_AR,
         "ARFLAGS": "rcs",
         "CFLAGS": "-O3" if release else "-O2",

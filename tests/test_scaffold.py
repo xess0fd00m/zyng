@@ -72,15 +72,18 @@ def test_generated_setup_py_compiles(tmp_path: Path) -> None:
     assert "*.pyi" in src
 
 
-def test_generated_setup_py_blanks_none_sysconfig_vars(tmp_path: Path) -> None:
-    # Windows' sysconfig leaves vars like CCSHARED unset (None), and distutils'
+def test_generated_setup_py_blanks_missing_sysconfig_vars(tmp_path: Path) -> None:
+    # Windows' sysconfig leaves POSIX/Makefile-only vars like CCSHARED missing
+    # entirely (not merely present-with-None), and distutils'
     # customize_compiler() concatenates them into command strings with no
-    # environment-variable override available -- setup.py must neutralize any
-    # None config var itself, not just the known CFLAGS-family ones.
+    # environment-variable override available. setup.py must check via
+    # dict.get() (which returns None for a missing key too), not just iterate
+    # existing dict items, or the missing-key case silently falls through.
     scaffold.render_project(tmp_path, name="demo", python="3.10")
     src = (tmp_path / "setup.py").read_text()
     assert "sysconfig.get_config_vars()" in src
-    assert "_value is None" in src
+    assert "CCSHARED" in src
+    assert "_config_vars.get(_key) is None" in src
 
 
 def test_setup_cfg_forces_unix_compiler(tmp_path: Path) -> None:

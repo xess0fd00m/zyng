@@ -1,20 +1,12 @@
 """Command-line interface for ``zang`` (Typer application).
 
-This module defines the Typer ``app`` and one function per sub-command. The
-command *signatures* (arguments, options, defaults, and command names) are the
-frozen contract: downstream implementers fill in the bodies but MUST NOT change
-the signatures.
-
 Command map (CLI name -> function):
     new        -> new          create a new project in a new directory
-    init       -> init         initialise a project in the current directory
     build      -> build        compile the Cython extension(s) via zig
     add        -> add          add a Python dependency (uv add)
     remove     -> remove       remove a Python dependency (uv remove)
-    add-c      -> add_c        add a Conan C/C++ requirement
-    remove-c   -> remove_c     remove a Conan C/C++ requirement
-    add-git    -> add_git      add a git repo as a C/C++ dependency
-    remove-git -> remove_git   remove a git C/C++ dependency
+    add-c      -> add_c        add a local C/C++ include/lib dependency
+    remove-c   -> remove_c     remove a local C/C++ dependency
     run        -> run          run a command inside the project venv (uv run)
     test       -> test         run the project test suite (pytest)
     clean      -> clean        remove build artefacts
@@ -23,6 +15,7 @@ Command map (CLI name -> function):
 
 from __future__ import annotations
 
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -33,8 +26,8 @@ from rich.console import Console
 from rich.markup import escape
 from rich.table import Table
 
-from zang import autopxd, builder, conan, gitdeps, scaffold, uvtool
-from zang.project import Project, find_root
+from zang import builder, scaffold, uvtool
+from zang.project import CDependency, Project, update_c_dependencies
 
 app = typer.Typer(
     name="zang",
@@ -45,6 +38,8 @@ app = typer.Typer(
 
 console = Console()
 err_console = Console(stderr=True)
+
+_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_-]*$")
 
 
 @app.callback(invoke_without_command=True)
@@ -65,18 +60,35 @@ def _load_project() -> Project:
 
 
 def _scaffold_and_setup(
-    root: Path, name: str, python: str, no_git: bool
+    root: Path, name: str, python: str, no_git: bool, no_sync: bool = False
 ) -> None:
-    """Render the project, create the venv, sync deps, and init git."""
+    """Render the project, optionally create the venv, sync deps, and init git."""
     scaffold.render_project(root, name=name, python=python)
     console.print(f"  scaffolded [bold]{name}[/] into [cyan]{root}[/]")
 
-    uvtool.venv(root, python=python)
-    # uv sync editable-installs the project, which compiles the Cython
-    # extension. Route that compile through zig (env passes through uv's build
-    # isolation) so scaffolding never touches the system C compiler.
-    uvtool.sync(root, dev=True, env=builder.zig_env())
-    console.print("  created venv and synced dependencies")
+    if no_sync:
+        console.print(
+            "  skipped venv/sync (--no-sync); run [cyan]zang build[/] or "
+            "[cyan]uv sync[/] when ready"
+        )
+    else:
+        uvtool.venv(root, python=python)
+        # Sync build/dev dependencies (cython, ziglang, ...) without also
+        # installing/building the scaffolded project itself: uv shows normal,
+        # visible per-package download progress for this step, whereas
+        # installing the project would route through uv's PEP 517 build path,
+        # which captures a custom backend's output and only surfaces it on
+        # failure -- hiding both the download progress and zig's compile
+        # behind one static spinner.
+        uvtool.sync(root, dev=True, no_install_project=True, env=builder.zig_env())
+        console.print("  installed build dependencies (cython, ziglang)")
+
+        # Compile the extension ourselves via a plain subprocess instead, so
+        # zig's actual compile commands stream live rather than staying
+        # hidden inside uv's captured build step.
+        project = Project.load(root)
+        builder.build(project)
+        console.print("  compiled the extension via zig")
 
     if not no_git:
         if shutil.which("git"):
@@ -101,6 +113,11 @@ def new(
         "--no-git",
         help="Do not run 'git init' in the new project.",
     ),
+    no_sync: bool = typer.Option(
+        False,
+        "--no-sync",
+        help="Only render project files; skip 'uv venv'/'uv sync' (no immediate build).",
+    ),
 ) -> None:
     """Create a new Cython project in a new directory ``./<name>/``."""
     root = Path.cwd() / name
@@ -112,46 +129,11 @@ def new(
         raise typer.Exit(1)
     root.mkdir(parents=True, exist_ok=True)
     try:
-        _scaffold_and_setup(root, name, python, no_git)
+        _scaffold_and_setup(root, name, python, no_git, no_sync)
     except Exception as exc:  # pragma: no cover - surfaced to the user
         err_console.print(f"[bold red]Error:[/] {escape(str(exc))}")
         raise typer.Exit(1)
     console.print(f"[bold green]Created[/] project [bold]{name}[/].")
-
-
-@app.command()
-def init(
-    name: Optional[str] = typer.Option(
-        None,
-        "--name",
-        help="Project name; defaults to the current directory name.",
-    ),
-    python: str = typer.Option(
-        "3.11",
-        "--python",
-        help="Minimum Python version for the generated project (requires-python).",
-    ),
-    no_git: bool = typer.Option(
-        False,
-        "--no-git",
-        help="Do not run 'git init' in the current directory.",
-    ),
-) -> None:
-    """Initialise a Cython project in the current directory."""
-    root = Path.cwd()
-    project_name = name or root.name
-    if (root / "pyproject.toml").exists():
-        err_console.print(
-            "[bold red]Error:[/] a pyproject.toml already exists here; refusing "
-            "to overwrite. Use a new directory with 'zang new'."
-        )
-        raise typer.Exit(1)
-    try:
-        _scaffold_and_setup(root, project_name, python, no_git)
-    except Exception as exc:  # pragma: no cover - surfaced to the user
-        err_console.print(f"[bold red]Error:[/] {escape(str(exc))}")
-        raise typer.Exit(1)
-    console.print(f"[bold green]Initialised[/] project [bold]{project_name}[/].")
 
 
 @app.command()
@@ -169,20 +151,6 @@ def build(
 ) -> None:
     """Compile the project's Cython extension(s) in-place using zig."""
     project = _load_project()
-    if project.c_dependencies:
-        console.print("Resolving C/C++ dependencies via Conan...")
-        try:
-            conan.install(project)
-        except Exception as exc:
-            err_console.print(f"[bold red]Conan install failed:[/] {escape(str(exc))}")
-            raise typer.Exit(1)
-    if gitdeps.load_git_deps(project):
-        console.print("Resolving git C/C++ dependencies...")
-        try:
-            gitdeps.install(project)
-        except Exception as exc:
-            err_console.print(f"[bold red]Git dep install failed:[/] {escape(str(exc))}")
-            raise typer.Exit(1)
     mode = "release (-O3)" if release else "debug (-O2)"
     tgt = f" for target [cyan]{target}[/]" if target else ""
     console.print(f"Building [bold]{project.package}[/] ({mode}){tgt}...")
@@ -195,69 +163,6 @@ def build(
 
 
 @app.command()
-def dist(
-    release: bool = typer.Option(
-        False,
-        "--release",
-        help="Build optimised (-O3) instead of the default (-O2).",
-    ),
-    target: Optional[str] = typer.Option(
-        None,
-        "--target",
-        help="Cross-compile to this zig target triple (e.g. aarch64-linux-gnu).",
-    ),
-    sdist: bool = typer.Option(
-        True,
-        "--sdist/--no-sdist",
-        help="Build the source distribution.",
-    ),
-    wheel: bool = typer.Option(
-        True,
-        "--wheel/--no-wheel",
-        help="Build the wheel.",
-    ),
-) -> None:
-    """Build a redistributable sdist and/or wheel, compiled with zig.
-
-    Unlike a plain ``uv build`` (which uses the system C compiler), this wraps
-    ``uv build`` with the zig compiler environment so the wheel is built
-    hermetically through ``ziglang``.
-    """
-    if not sdist and not wheel:
-        err_console.print("[bold red]Error:[/] nothing to build (--no-sdist and --no-wheel).")
-        raise typer.Exit(1)
-    project = _load_project()
-    if project.c_dependencies:
-        console.print("Resolving C/C++ dependencies via Conan...")
-        try:
-            conan.install(project)
-        except Exception as exc:
-            err_console.print(f"[bold red]Conan install failed:[/] {escape(str(exc))}")
-            raise typer.Exit(1)
-    if gitdeps.load_git_deps(project):
-        console.print("Resolving git C/C++ dependencies...")
-        try:
-            gitdeps.install(project)
-        except Exception as exc:
-            err_console.print(f"[bold red]Git dep install failed:[/] {escape(str(exc))}")
-            raise typer.Exit(1)
-    artifacts = " + ".join(
-        [a for a, on in (("sdist", sdist), ("wheel", wheel)) if on]
-    )
-    mode = "release (-O3)" if release else "debug (-O2)"
-    tgt = f" for target [cyan]{target}[/]" if target else ""
-    console.print(
-        f"Packaging [bold]{project.package}[/] ({artifacts}, {mode}){tgt} with zig..."
-    )
-    try:
-        builder.dist(project, release=release, target=target, sdist=sdist, wheel=wheel)
-    except Exception as exc:
-        err_console.print(f"[bold red]Packaging failed:[/] {escape(str(exc))}")
-        raise typer.Exit(1)
-    console.print("[bold green]Distribution built in[/] dist/.")
-
-
-@app.command()
 def add(
     packages: List[str] = typer.Argument(..., help="Python distribution(s) to add."),
     dev: bool = typer.Option(
@@ -267,14 +172,6 @@ def add(
     ),
 ) -> None:
     """Add Python dependency(ies) to the project (delegates to ``uv add``)."""
-    git_urls = [p for p in packages if gitdeps.is_valid_git_url(p)]
-    if git_urls:
-        for url in git_urls:
-            err_console.print(
-                f"[bold red]Error:[/] {escape(repr(url))} looks like a git repository.\n"
-                "Use [cyan]zang add-git <url>[/] to add a C/C++ git dependency."
-            )
-        raise typer.Exit(1)
     project = _load_project()
     try:
         uvtool.add(project.root, packages, dev=dev)
@@ -303,154 +200,130 @@ def remove(
 
 @app.command("add-c")
 def add_c(
-    libs: List[str] = typer.Argument(
-        ..., help="Conan reference(s) to require, e.g. 'zlib/1.3.1'."
+    name: str = typer.Argument(..., help="Name for this C/C++ dependency."),
+    include: Path = typer.Option(
+        ...,
+        "--include",
+        exists=True,
+        file_okay=False,
+        help="Directory of headers to copy into include/<name>.",
     ),
-    no_autopxd: bool = typer.Option(
+    lib: Optional[Path] = typer.Option(
+        None,
+        "--lib",
+        exists=True,
+        file_okay=False,
+        help="Directory of prebuilt libraries to copy into lib/<name> (omit for header-only deps).",
+    ),
+    library: List[str] = typer.Option(
+        [],
+        "--library",
+        help="Linker library name(s) (-l<name>). Defaults to <name> if omitted.",
+    ),
+    force: bool = typer.Option(
         False,
-        "--no-autopxd",
-        help="Skip automatic .pxd generation even if autopxd is available.",
+        "--force",
+        help="Overwrite an existing dependency with the same name.",
     ),
 ) -> None:
-    """Add Conan C/C++ requirement(s) to ``pyproject.toml`` and re-resolve flags."""
+    """Copy a local C/C++ dependency into the project and register it."""
     project = _load_project()
-    invalid = [lib for lib in libs if not conan.is_valid_reference(lib)]
-    if invalid:
+
+    if not _NAME_RE.match(name):
         err_console.print(
-            f"[bold red]Error:[/] invalid Conan reference(s): {', '.join(invalid)}.\n"
-            "Use the form [cyan]name/version[@user/channel][/], e.g. [cyan]zlib/1.3.1[/]."
+            f"[bold red]Error:[/] {escape(repr(name))} is not a valid dependency name "
+            "(use letters, digits, '_' or '-', starting with a letter or '_')."
         )
         raise typer.Exit(1)
-    snapshot = conan.read_c_deps(project)
-    try:
-        conan.add_requires(project, libs)
-        console.print(f"Added Conan requirement(s): {', '.join(libs)}")
-        console.print("Resolving C/C++ dependencies via Conan (building with zig)...")
-        flags = conan.install(project)
-    except Exception as exc:
-        conan.write_c_deps(project, snapshot)
-        err_console.print(f"[bold red]Error:[/] {escape(str(exc))}")
-        err_console.print("[yellow]Reverted pyproject.toml; no changes were kept.[/]")
+
+    if project.find_c_dependency(name) is not None and not force:
+        err_console.print(
+            f"[bold red]Error:[/] a C dependency named [cyan]{name}[/] already exists. "
+            f"Use --force, or 'zang remove-c {name}' first."
+        )
         raise typer.Exit(1)
-    console.print("[bold green]Resolved C/C++ flags.[/]")
-    if not no_autopxd and autopxd.is_available():
-        for lib in libs:
-            lib_name = autopxd._lib_name(lib)
-            try:
-                pxd = autopxd.generate(project, lib_name, flags.include_dirs)
-            except autopxd.AutopxdError as exc:
-                err_console.print(
-                    f"[yellow]autopxd failed on [cyan]{exc.header.name}[/].[/]\n"
-                    f"{exc.stderr.strip()}\n"
-                    "Hint: install libclang-dev (or llvm) so autopxd can parse complex headers."
-                )
-                continue
-            if pxd:
-                console.print(f"Generated [cyan]{pxd.relative_to(project.root)}[/] — review and commit.")
-            else:
-                console.print(
-                    f"[yellow]autopxd:[/] could not identify a primary header for "
-                    f"[cyan]{lib_name}[/]; run [cyan]autopxd <header.h>[/] manually."
-                )
+
+    dest_include = project.include_dir / name
+    dest_lib = project.lib_dir / name if lib is not None else None
+
+    try:
+        if dest_include.exists():
+            shutil.rmtree(dest_include)
+        shutil.copytree(include, dest_include)
+        if lib is not None:
+            if dest_lib.exists():
+                shutil.rmtree(dest_lib)
+            shutil.copytree(lib, dest_lib)
+    except Exception as exc:
+        err_console.print(f"[bold red]Error copying dependency files:[/] {escape(str(exc))}")
+        raise typer.Exit(1)
+
+    if library:
+        libraries = list(library)
+    elif dest_lib is not None:
+        # Only default a -l<name> link flag when a lib/ dir was actually
+        # copied -- a header-only dependency has no library file to link.
+        libraries = [name]
+        console.print(
+            f"[yellow]note:[/] no --library given; assuming linker name '{name}'. "
+            "Override with --library if the actual library file differs "
+            "(e.g. zlib's binary is 'libz', not 'libzlib')."
+        )
+    else:
+        libraries = []
+
+    dep = CDependency(
+        name=name,
+        include=str(dest_include.relative_to(project.root)),
+        lib=str(dest_lib.relative_to(project.root)) if dest_lib is not None else None,
+        libraries=libraries,
+    )
+    deps = [d for d in project.c_dependencies if d.name != name] + [dep]
+    try:
+        update_c_dependencies(project.pyproject_path, deps)
+    except Exception as exc:
+        shutil.rmtree(dest_include, ignore_errors=True)
+        if dest_lib is not None:
+            shutil.rmtree(dest_lib, ignore_errors=True)
+        err_console.print(f"[bold red]Error:[/] {escape(str(exc))}")
+        err_console.print("[yellow]Reverted copied files; no changes were kept.[/]")
+        raise typer.Exit(1)
+
+    detail = f"include={dep.include}"
+    if dep.lib:
+        detail += f", lib={dep.lib}"
+    detail += f", libraries={','.join(libraries)}"
+    console.print(f"[bold green]Added[/] C dependency [bold]{name}[/] ({detail}).")
+    console.print("Run [cyan]zang build[/] to pick it up.")
 
 
 @app.command("remove-c")
 def remove_c(
-    libs: List[str] = typer.Argument(
-        ..., help="Conan reference(s) to remove from the requirements."
+    name: str = typer.Argument(..., help="Name of the C dependency to remove."),
+    keep_files: bool = typer.Option(
+        False,
+        "--keep-files",
+        help="Keep the copied include/lib directories on disk.",
     ),
 ) -> None:
-    """Remove Conan C/C++ requirement(s) from ``pyproject.toml`` and re-resolve flags."""
+    """Remove a registered C/C++ dependency, and its copied files by default."""
     project = _load_project()
+    if project.find_c_dependency(name) is None:
+        err_console.print(f"[bold red]Error:[/] no C dependency named [cyan]{name}[/].")
+        raise typer.Exit(1)
+
+    remaining = [d for d in project.c_dependencies if d.name != name]
     try:
-        conan.remove_requires(project, libs)
-        console.print(f"Removed Conan requirement(s): {', '.join(libs)}")
-        conan.install(project)
+        update_c_dependencies(project.pyproject_path, remaining)
     except Exception as exc:
         err_console.print(f"[bold red]Error:[/] {escape(str(exc))}")
         raise typer.Exit(1)
-    console.print("[bold green]Re-resolved C/C++ flags.[/]")
 
+    if not keep_files:
+        shutil.rmtree(project.include_dir / name, ignore_errors=True)
+        shutil.rmtree(project.lib_dir / name, ignore_errors=True)
 
-@app.command("add-git")
-def add_git(
-    url: str = typer.Argument(..., help="Git repository URL to add as a C/C++ dependency."),
-    name: Optional[str] = typer.Option(
-        None,
-        "--name",
-        help="Local name for the dependency (default: derived from the URL basename).",
-    ),
-    tag: Optional[str] = typer.Option(
-        None,
-        "--tag",
-        help="Git tag to check out (e.g. 'v1.3.1').",
-    ),
-    ref: Optional[str] = typer.Option(
-        None,
-        "--ref",
-        help="Git branch or commit to check out (e.g. 'main'). Ignored when --tag is given.",
-    ),
-) -> None:
-    """Add a git repository as a C/C++ dependency and build it with zig.
-
-    The repository is cloned into ``.zang/git/<name>/src/``. CMake projects are
-    built and installed to ``.zang/git/<name>/install/``; all other repos are
-    treated as header-only and their ``include/`` dir (or root) is added to the
-    include search path.
-
-    Flags are written to ``.zang/git/flags.json`` and merged into the zig
-    compile environment on the next ``zang build``.
-    """
-    if not gitdeps.is_valid_git_url(url):
-        err_console.print(
-            f"[bold red]Error:[/] {escape(repr(url))} does not look like a git URL.\n"
-            "Use https://, git://, ssh://, or git@host:path forms."
-        )
-        raise typer.Exit(1)
-
-    dep_name = name or gitdeps.name_from_url(url)
-    project = _load_project()
-
-    existing = {d.name for d in gitdeps.load_git_deps(project)}
-    if dep_name in existing:
-        err_console.print(
-            f"[bold red]Error:[/] a git dependency named [cyan]{dep_name}[/] already exists. "
-            "Remove it first with 'zang remove-git'."
-        )
-        raise typer.Exit(1)
-
-    dep = gitdeps.GitDep(name=dep_name, url=url, tag=tag, ref=ref)
-    snapshot = project.pyproject_path.read_text(encoding="utf-8")
-    try:
-        gitdeps.add_git_dep(project, dep)
-        console.print(f"Added git dependency [bold]{dep_name}[/] ({url})")
-        console.print("Cloning and building (this may take a while)...")
-        gitdeps.install(project)
-    except Exception as exc:
-        project.pyproject_path.write_text(snapshot, encoding="utf-8")
-        err_console.print(f"[bold red]Error:[/] {escape(str(exc))}")
-        err_console.print("[yellow]Reverted pyproject.toml; no changes were kept.[/]")
-        raise typer.Exit(1)
-    console.print("[bold green]Git dependency ready.[/]")
-
-
-@app.command("remove-git")
-def remove_git(
-    name: str = typer.Argument(..., help="Name of the git dependency to remove."),
-) -> None:
-    """Remove a git C/C++ dependency and delete its build artefacts."""
-    project = _load_project()
-    try:
-        found = gitdeps.remove_git_dep(project, name)
-    except Exception as exc:
-        err_console.print(f"[bold red]Error:[/] {escape(str(exc))}")
-        raise typer.Exit(1)
-    if not found:
-        err_console.print(
-            f"[bold red]Error:[/] no git dependency named [cyan]{name}[/] found."
-        )
-        raise typer.Exit(1)
-    console.print(f"[bold green]Removed[/] git dependency [bold]{name}[/].")
+    console.print(f"[bold green]Removed[/] C dependency [bold]{name}[/].")
 
 
 @app.command(
@@ -464,7 +337,6 @@ def run(
 ) -> None:
     """Run a command inside the project's uv venv (delegates to ``uv run``)."""
     project = _load_project()
-    # Collect args from the explicit argument plus any extra/unknown options.
     cmd: List[str] = list(args or [])
     cmd += list(ctx.args)
     if not cmd:
@@ -488,7 +360,6 @@ def test(
 ) -> None:
     """Run the project's test suite (``uv run pytest``)."""
     project = _load_project()
-    # Collect the explicit positional args plus any unknown options (e.g. -k).
     extra: List[str] = list(args or [])
     extra += list(ctx.args)
     cmd: List[str] = ["pytest", *extra]
@@ -506,7 +377,7 @@ def test(
 
 @app.command()
 def clean() -> None:
-    """Remove build artefacts (build/, generated *.c, *.so/*.pyd, .zang/)."""
+    """Remove build artefacts (build/, generated *.c, *.so/*.pyd)."""
     project = _load_project()
     root = project.root
     removed: List[str] = []
@@ -519,17 +390,13 @@ def clean() -> None:
             path.unlink()
             removed.append(str(path.relative_to(root)))
 
-    # build/ directory and the tool work dir
     _rm(root / "build")
-    _rm(project.zang_dir)
 
-    # Cython-generated C sources next to each .pyx
     src_dir = project.src_dir
     if src_dir.is_dir():
         for pyx in src_dir.glob("*.pyx"):
             _rm(pyx.with_suffix(".c"))
 
-    # Compiled extensions anywhere under src/
     src_parent = root / "src"
     for pattern in ("**/*.so", "**/*.pyd"):
         for ext in src_parent.glob(pattern):
@@ -546,21 +413,28 @@ def info() -> None:
     """Print the resolved ``[tool.zang]`` configuration and environment."""
     project = _load_project()
 
-    # Project configuration table.
     cfg = Table(title="zang project", show_header=False, title_justify="left")
     cfg.add_column("key", style="bold cyan")
     cfg.add_column("value")
     cfg.add_row("root", str(project.root))
     cfg.add_row("package", project.package)
     cfg.add_row("modules", ", ".join(project.modules) or "(none)")
-    cfg.add_row("c-dependencies", ", ".join(project.c_dependencies) or "(none)")
     cfg.add_row(
         "sources",
         ", ".join(str(p.relative_to(project.root)) for p in project.module_sources()),
     )
     console.print(cfg)
 
-    # Detected zig version (best-effort, inside the project venv).
+    if project.c_dependencies:
+        deps = Table(title="c-dependencies", title_justify="left")
+        deps.add_column("name", style="bold cyan")
+        deps.add_column("include")
+        deps.add_column("lib")
+        deps.add_column("libraries")
+        for dep in project.c_dependencies:
+            deps.add_row(dep.name, dep.include or "-", dep.lib or "-", ", ".join(dep.libraries))
+        console.print(deps)
+
     zig_version = "unknown"
     try:
         proc = uvtool.run(
@@ -572,7 +446,6 @@ def info() -> None:
         zig_version = f"unavailable ({escape(str(exc))})"
     console.print(f"\n[bold]zig:[/] {zig_version}")
 
-    # Compiler wiring (what the build subprocess will see).
     env = builder.zig_env()
     wiring = Table(title="compiler wiring", show_header=False, title_justify="left")
     wiring.add_column("var", style="bold cyan")

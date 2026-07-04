@@ -1,47 +1,35 @@
-<p align="center">
-  <picture>
-    <source
-      media="(prefers-color-scheme: dark)"
-      srcset="https://raw.githubusercontent.com/xess0fd00m/zang/refs/heads/main/logo.png">
-    <img
-      alt="Zang Logo"
-      width="500">
-  </picture>
-</p>
-
---------------------------------
 # zang
 
 Scaffold and manage **Cython projects** compiled with **zig** and managed by **uv** — no system C compiler required.
 
-`zang` is a standalone Python CLI that creates Cython projects, wires their build to the
-[`ziglang`](https://pypi.org/project/ziglang/) wheel as a drop-in C/C++ compiler, and manages
-the project lifecycle through [uv](https://docs.astral.sh/uv/). Optional C/C++ dependencies are
-handled by [Conan 2.x](https://conan.io/).
+`zang` is a standalone Python CLI that creates Cython projects and wires their build to the
+[`ziglang`](https://pypi.org/project/ziglang/) wheel as the *only* C/C++ compiler, managing the
+project lifecycle through [uv](https://docs.astral.sh/uv/). C/C++ dependencies are local
+directories (headers/libraries you already have) copied into the project — no package manager.
 
 ## Why zang
 
 - **Zero system compiler.** zig ships as the `ziglang` Python wheel and is pulled into every
   generated project. There is nothing to install with `apt`/`brew` and no toolchain to configure.
 - **uv-managed projects.** Every project is a standard uv project: dependencies, the venv, and
-  test/run commands all go through uv.
+  test/run commands all go through uv. Both `zang build` (dev loop) and plain `uv build` (wheels)
+  compile through zig.
 - **One `pyproject.toml`.** All deps needed to *compile, build, and ship* the extension live in the
   generated `pyproject.toml`.
 - **Free cross-compilation.** Because the compiler is zig, retargeting to another OS/arch is a single
   flag — no extra toolchains.
-- **Optional C/C++ deps.** Turn on Conan to pull native libraries (e.g. `zlib`) whose include and
-  library directories flow automatically into the build.
+- **Simple C/C++ deps.** `zang add-c` copies a local include/lib directory into the project and
+  registers it in `pyproject.toml` — no external dependency resolver.
+- **Typed extensions.** Every scaffolded module ships a hand-authored `.pyi` stub next to the
+  compiled `.so`/`.pyd`, so IDEs and type checkers see real signatures.
 
 ## Requirements
 
 - **Python >= 3.10**
 - **uv** (used to create and drive every generated project)
 
-You do **not** need to install zig or Conan yourself:
-
-- **zig** is provided by the `ziglang` wheel, declared in each generated project and pulled in by uv.
-- **Conan** is auto-bootstrapped per-project on first use (only when C/C++ deps are enabled), via
-  `uv add --dev conan` + `conan profile detect`.
+You do **not** need to install zig yourself — it's provided by the `ziglang` wheel, declared in
+each generated project and pulled in by uv.
 
 ## Install
 
@@ -52,7 +40,7 @@ uv tool install zang
 Editable/development install from a clone:
 
 ```
-git clone https://github.com/zang/zang
+git clone https://github.com/xess0fd00m/zang
 cd zang
 uv tool install --editable .
 ```
@@ -63,38 +51,42 @@ uv tool install --editable .
 zang new demo
 cd demo
 zang build
-uv run python -c "import demo._core; print(demo._core.hello())"
+uv run python -c "import demo; print(demo.hello())"
 ```
 
-`zang new` scaffolds a uv-managed project, `zang build` cythonizes and compiles the extension in
-place with zig, and the import loads the freshly built `demo._core` extension module.
+`zang new` scaffolds a uv-managed project, creates its venv, and syncs dependencies -- which
+triggers an immediate editable build, so you know right away the toolchain actually works.
+Pass `--no-sync` to just render the files and skip the venv/build for a faster iteration loop;
+run `zang build` (or `uv sync`) yourself whenever you're ready. `zang build` cythonizes and
+compiles the extension in place with zig, and the import loads the freshly built `demo._core`
+extension module.
 
 ## Command reference
 
 | Command | What it does | Key flags |
 |---------|--------------|-----------|
-| `zang new <name>` | Create a new project in `./<name>/`. | `--with-c/--no-c`, `--python 3.10`, `--no-git` |
-| `zang init` | Initialise a project in the current directory. | `--name`, `--with-c/--no-c`, `--python`, `--no-git` |
+| `zang new <name>` | Create a new project in `./<name>/`. | `--python 3.10`, `--no-git`, `--no-sync` |
 | `zang build` | Cythonize and compile the extension(s) in place using zig. | `--release` (`-O3`), `--target <zig-triple>` |
 | `zang add <pkgs...>` | Add Python dependency(ies) (`uv add`). | `--dev` |
 | `zang remove <pkgs...>` | Remove Python dependency(ies) (`uv remove`). | `--dev` |
-| `zang add-c <refs...>` | Add Conan C/C++ requirement(s) and re-resolve flags. | — |
-| `zang remove-c <refs...>` | Remove Conan C/C++ requirement(s) and re-resolve flags. | — |
+| `zang add-c <name>` | Copy a local C/C++ include (and optionally lib) dir into the project. | `--include`, `--lib`, `--library`, `--force` |
+| `zang remove-c <name>` | Remove a registered C/C++ dependency and its copied files. | `--keep-files` |
 | `zang run -- <cmd...>` | Run a command inside the project venv (`uv run`). | — |
 | `zang test [args...]` | Run the test suite (`uv run pytest`); extra args forwarded to pytest. | — |
-| `zang clean` | Remove build artefacts (`build/`, generated `*.c`, `*.so`/`*.pyd`, `.zang/`). | — |
+| `zang clean` | Remove build artefacts (`build/`, generated `*.c`, `*.so`/`*.pyd`). Never touches `include/`/`lib/`. | — |
 | `zang info` | Print the resolved `[tool.zang]` configuration and environment. | — |
 
 ## How it works
 
 ```
-.pyx ──cythonize (setup.py)──▶ .c ──zig cc (CC/LDSHARED env)──▶ .so/.pyd ──▶ import <package>._core
+.pyx ──cythonize (setup.py)──▶ .c ──zig cc (CC/LDSHARED env)──▶ .so/.pyd ──▶ import <package>
                                           ▲
-                          ZANG_* (Conan flags) when --with-c
+                          include_dirs/library_dirs/libraries from [[tool.zang.c-dependencies]]
 ```
 
 1. **`.pyx → .c`** — the generated `setup.py` runs `cythonize` on each module listed in
-   `[tool.zang].modules`.
+   `[tool.zang].modules`, applying `include_dirs`/`library_dirs`/`libraries` resolved directly
+   from `[[tool.zang.c-dependencies]]`.
 2. **`.c → .so`/`.pyd`** — the build runs under `uv run`, with the four distutils compiler hooks
    pointed at the `ziglang` wheel:
 
@@ -105,9 +97,11 @@ place with zig, and the import loads the freshly built `demo._core` extension mo
    | `LDSHARED` | `python -m ziglang cc -shared` |
    | `AR` | `python -m ziglang ar` |
 
-   `CFLAGS` is `-O2` by default, `-O3` with `--release`.
-3. **import** — the compiled extension lands next to its source as `<package>._core` and is
-   importable directly.
+   `CFLAGS` is `-O2` by default, `-O3` with `--release`. `uv build` compiles through the same zig
+   toolchain via a PEP 517 backend shim (`_zang_build.py`) so plain `uv build` never touches a
+   system compiler either.
+3. **import** — the compiled extension lands next to its source as `<package>._core`, alongside a
+   hand-authored `_core.pyi` stub, and is importable directly.
 
 A directory is a zang project when its `pyproject.toml` carries a `[tool.zang]` table. `zang`
 commands walk up from the current directory to find it.
@@ -117,19 +111,21 @@ commands walk up from the current directory to find it.
 ```
 <root>/
   pyproject.toml        build-system + [project] + [tool.zang] + [dependency-groups]
-  setup.py              reads [tool.zang], cythonizes, applies ZANG_* flags
-  conanfile.txt         (only with --with-c) Conan [requires]
+  _zang_build.py         PEP 517 backend shim routing `uv build` through zig
+  setup.py               reads [tool.zang], cythonizes, applies C-dependency flags
+  MANIFEST.in
   .gitignore
   README.md
+  include/                headers for C/C++ deps added via `zang add-c`
+  lib/                    prebuilt libraries for C/C++ deps added via `zang add-c`
   src/<package>/
-    __init__.py         re-exports from ._core
-    _core.pyx           Cython source -> <package>._core
-  .zang/                tool work dir (gitignored): Conan output, flags.json
+    __init__.py           re-exports from ._core
+    py.typed              PEP 561 typed-package marker
+    _core.pyx             Cython source -> <package>._core
+    _core.pyi              hand-authored stub, ships next to the compiled .so/.pyd
+  tests/
+    test_core.py           demonstrates calling into the compiled extension
 ```
-
-The generated `pyproject.toml` declares the full build/ship contract, including
-`build-system.requires = ["setuptools>=74.1", "cython>=3.1", "ziglang>=0.13"]` with the
-`setuptools.build_meta` backend.
 
 ## Cross-compilation
 
@@ -141,22 +137,24 @@ zang build --target aarch64-linux-gnu
 
 The triple is appended as `-target <triple>` to the zig `CC`, `CXX`, and `LDSHARED` invocations.
 
-## C/C++ dependencies (Conan)
+## C/C++ dependencies
 
-Enable Conan when creating the project, then add native requirements and build:
+`zang add-c` copies headers (and optionally a prebuilt library) you already have on disk into the
+project and registers them in `pyproject.toml`:
 
 ```
-zang new app --with-c
-cd app
-zang add-c zlib/1.3.1
+zang add-c zlib --include /path/to/zlib/include --lib /path/to/zlib/lib --library z
 zang build
 ```
 
-`zang add-c` records the requirement in `conanfile.txt` and re-resolves it with Conan. On
-`zang build`, Conan provides the resolved include directories, library directories, and library
-names, which are exported to the build (`ZANG_INCLUDE_DIRS`, `ZANG_LIBRARY_DIRS`, `ZANG_LIBRARIES`)
-and applied to each `Extension`. Conan itself is bootstrapped automatically the first time it is
-needed.
+Header-only dependencies can omit `--lib`. Remove one with `zang remove-c zlib`.
+
+## Why a hand-authored `.pyi` stub
+
+There is no reliable tool today that generates an accurate `.pyi` from a compiled Cython `.so`
+(`mypy stubgen`'s runtime introspection misses Cython-specific signatures; Cython's own stub
+writer is an unmerged upstream PR). `zang` ships a hand-authored `.pyi` template matching the
+example module's API — keep yours in sync with your `.pyx` as you add functions/classes.
 
 ## License
 

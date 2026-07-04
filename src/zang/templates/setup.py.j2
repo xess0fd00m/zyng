@@ -8,29 +8,55 @@ stays in sync with the project metadata. It is invoked as::
 
 with the compiler environment (CC/CXX/LDSHARED/AR -> zig) supplied by ``zang``.
 
-It supports two build situations:
+It supports these build situations, in preference order, per module:
 
-* **Development / editable** (the ``.pyx`` source is present) -> the ``.pyx`` is
-  cythonized to C and compiled.
-* **Building from an sdist** (only the generated ``.c`` is present) -> the
-  shipped ``.c`` is compiled directly, so the wheel builds without re-running
-  Cython. ``MANIFEST.in`` ships both ``.pyx`` and ``.c`` in the sdist.
+* **``.pyx`` source present** -> cythonized to C and compiled.
+* **Pure-Python-mode ``.py`` source present** (typed with ``cython.*``,
+  still runs unmodified under plain CPython) -> also cythonized to C.
+* **Only the generated ``.c`` is present** (building from an sdist without
+  Cython installed) -> the shipped ``.c`` is compiled directly. ``MANIFEST.in``
+  ships ``.pyx``/``.py`` and the generated ``.c`` in the sdist.
 
-C/C++ dependency flags resolved by Conan are passed in via environment
-variables (each ``os.pathsep``-separated):
-
-    ZANG_INCLUDE_DIRS -> Extension.include_dirs
-    ZANG_LIBRARY_DIRS -> Extension.library_dirs
-    ZANG_LIBRARIES    -> Extension.libraries
+C/C++ dependencies added via ``zang add-c`` are read straight out of
+``[[tool.zang.c-dependencies]]`` -- each entry is a project-root-relative
+``include``/``lib`` directory pair plus a ``libraries`` list, applied to every
+``Extension`` in this project.
 """
 
 import os
+import sys
+import sysconfig
 from pathlib import Path
 
 try:  # tomllib is stdlib on Python 3.11+; fall back to tomli on 3.10
     import tomllib
 except ModuleNotFoundError:  # pragma: no cover
     import tomli as tomllib
+
+_config_vars = sysconfig.get_config_vars()
+
+# Some CPython builds bake distro-specific flags (e.g. -flto=auto) into their
+# sysconfig CFLAGS/OPT. distutils *appends* our CC/CFLAGS env overrides to
+# those inherited flags rather than replacing them, and zig's clang-based cc
+# doesn't accept every GCC-specific flag a given CPython was built with. Since
+# zig_env() already supplies the only CFLAGS this project wants, blank out the
+# inherited ones so they can't leak into the compile line.
+for _key in ("CFLAGS", "OPT", "BASECFLAGS", "PY_CFLAGS", "PY_CFLAGS_NODIST"):
+    _config_vars[_key] = ""
+
+# Some platforms (notably Windows) don't just leave these config vars set to
+# None -- the POSIX/Makefile-only ones (CCSHARED, LDCXXSHARED, SHLIB_SUFFIX)
+# are missing from the dict *entirely*, so a naive "blank existing None
+# values" pass over .items() never touches them (a missing key never shows up
+# in .items()). distutils' customize_compiler() unconditionally concatenates
+# CCSHARED into a command string (`compiler_so = cc_cmd + ' ' + ccshared`)
+# with no environment-variable override available at all -- unlike CC/CXX/
+# LDSHARED/AR/ARFLAGS, which zig_env() already covers. dict.get() returns
+# None for both "present but None" and "missing" alike, so checking that
+# (rather than iterating .items()) is what actually catches the missing case.
+for _key in ("CCSHARED", "LDCXXSHARED", "SHLIB_SUFFIX"):
+    if _config_vars.get(_key) is None:
+        _config_vars[_key] = ""
 
 from setuptools import Extension, setup
 
@@ -42,33 +68,57 @@ with open(ROOT / "pyproject.toml", "rb") as fh:
 _zang = _pyproject["tool"]["zang"]
 PACKAGE = _zang["package"]
 MODULES = _zang.get("modules", ["_core"])
+C_DEPENDENCIES = _zang.get("c-dependencies", [])
 
+include_dirs = []
+library_dirs = []
+libraries = []
+for dep in C_DEPENDENCIES:
+    if dep.get("include"):
+        include_dirs.append(str(ROOT / dep["include"]))
+    if dep.get("lib"):
+        library_dirs.append(str(ROOT / dep["lib"]))
+    libraries.extend(dep.get("libraries", []))
 
-def _env_paths(name):
-    """Read an os.pathsep-separated env var into a clean list."""
-    raw = os.environ.get(name, "")
-    return [part for part in raw.split(os.pathsep) if part]
-
-
-include_dirs = _env_paths("ZANG_INCLUDE_DIRS")
-library_dirs = _env_paths("ZANG_LIBRARY_DIRS")
-libraries = _env_paths("ZANG_LIBRARIES")
+extra_compile_args = []
+if sys.platform == "win32" and sys.maxsize > 2**32:
+    # CPython's Windows PC/pyconfig.h only ever sets MS_WIN64 (and derives
+    # SIZEOF_VOID_P/SIZEOF_SIZE_T/etc from it) inside an `#ifdef _MSC_VER`
+    # block. zig's default Windows target uses the GNU ABI, which never
+    # defines _MSC_VER, so that whole block -- including the plain `#ifdef
+    # _WIN64` check inside it -- is skipped even though _WIN64 genuinely is
+    # defined (verified: zig's windows-gnu target does define _WIN64/
+    # __SIZEOF_POINTER__==8). pyconfig.h then falls through to its
+    # `#elif defined(MS_WIN32)` branch and hardcodes SIZEOF_VOID_P=4 -- wrong
+    # on every 64-bit build. Cython's own generated sanity check,
+    # `1 / (SIZEOF_VOID_P == sizeof(void*))`, then divides by zero and fails
+    # to compile. Defining MS_WIN64 ourselves activates pyconfig.h's correct
+    # (64-bit) branch directly, without impersonating MSVC anywhere else in
+    # the headers (unlike defining _MSC_VER, which would also flip on
+    # unrelated MSVC-only code paths this compiler can't actually satisfy).
+    extra_compile_args.append("-DMS_WIN64")
 
 
 def _source_for(module):
-    """Return ``(relative_source_path, is_pyx)`` for a module.
+    """Return ``(relative_source_path, needs_cythonize)`` for a module.
 
-    Prefer the ``.pyx`` (needs Cython); fall back to a shipped ``.c`` so wheels
-    build from an sdist without Cython. Raise if neither is present.
+    Prefer the ``.pyx``, then a pure-Python-mode ``.py`` (both need Cython to
+    compile); fall back to a shipped ``.c`` so wheels build from an sdist
+    without Cython. Raise if none are present.
     """
     rel_pyx = os.path.join("src", PACKAGE, module + ".pyx")
+    rel_py = os.path.join("src", PACKAGE, module + ".py")
     rel_c = os.path.join("src", PACKAGE, module + ".c")
     if (ROOT / rel_pyx).exists():
         return rel_pyx, True
+    if (ROOT / rel_py).exists():
+        return rel_py, True
     if (ROOT / rel_c).exists():
         return rel_c, False
     raise FileNotFoundError(
-        "no source for module '{}': expected {} or {}".format(module, rel_pyx, rel_c)
+        "no source for module '{}': expected {}, {}, or {}".format(
+            module, rel_pyx, rel_py, rel_c
+        )
     )
 
 
@@ -81,11 +131,12 @@ extensions = [
         include_dirs=include_dirs,
         library_dirs=library_dirs,
         libraries=libraries,
+        extra_compile_args=extra_compile_args,
     )
-    for module, (src, _is_pyx) in zip(MODULES, _sources)
+    for module, (src, _needs_cythonize) in zip(MODULES, _sources)
 ]
 
-if any(is_pyx for _src, is_pyx in _sources):
+if any(needs_cythonize for _src, needs_cythonize in _sources):
     from Cython.Build import cythonize
 
     ext_modules = cythonize(extensions, language_level="3")
@@ -96,5 +147,7 @@ setup(
     name=PACKAGE,
     package_dir={"": "src"},
     packages=[PACKAGE],
+    package_data={PACKAGE: ["*.pyi", "py.typed"]},
+    include_package_data=True,
     ext_modules=ext_modules,
 )

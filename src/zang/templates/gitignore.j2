@@ -9,6 +9,7 @@ __pycache__/
 build/
 dist/
 *.egg-info/
+.zig-cache/
 
 # Cython-generated C sources
 src/{{ package }}/*.c
@@ -16,6 +17,3 @@ src/{{ package }}/*.c
 # Compiled extensions
 *.so
 *.pyd
-
-# zang work directory (Conan output, resolved flags, caches)
-.zang/

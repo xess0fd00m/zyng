@@ -10,9 +10,9 @@
 #   ./recreate-test-project.sh [name] [-- <extra zang new args>]
 #
 # Examples:
-#   ./recreate-test-project.sh                 # default name, no C deps
+#   ./recreate-test-project.sh                 # default name
 #   ./recreate-test-project.sh demo            # name the project "demo"
-#   ./recreate-test-project.sh demo -- --with-c --python 3.12
+#   ./recreate-test-project.sh demo -- --python 3.12
 #
 # Env:
 #   ZANG_TEST_DIR   parent dir to create the project under (default: ./.testbed)
@@ -34,9 +34,12 @@ EXTRA_ARGS=("$@")
 TESTBED="${ZANG_TEST_DIR:-$REPO_ROOT/.testbed}"
 TARGET="$TESTBED/$NAME"
 
-# Pick the local zang. Prefer 'uv run' so it uses this repo's environment.
+# Pick the local zang. Prefer 'uv run --project', pinned to this repo, so it
+# resolves to zang's own venv even when invoked from inside the scaffolded
+# test project below (a bare 'uv run zang' would instead resolve against the
+# nearest pyproject.toml -- the scaffolded project itself -- and fail).
 if command -v uv >/dev/null 2>&1; then
-    ZANG=(uv run zang)
+    ZANG=(uv run --project "$REPO_ROOT" zang)
 elif [[ -x "$REPO_ROOT/.venv/bin/zang" ]]; then
     ZANG=("$REPO_ROOT/.venv/bin/zang")
 else

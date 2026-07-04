@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "zang"
 version = "0.1.0"
-description = "Scaffold and manage Cython projects compiled with zig and managed by uv."
+description = "Scaffold Cython projects compiled exclusively with zig, managed by uv."
 requires-python = ">=3.10"
 license = "MIT"
 authors = [{ name = "zang team" }]
@@ -26,7 +26,7 @@ dependencies = [
 zang = "zang.cli:app"
 
 [project.urls]
-Homepage = "https://github.com/zang/zang"
+Homepage = "https://github.com/xess0fd00m/zang"
 
 [dependency-groups]
 dev = [

@@ -4,18 +4,18 @@ A *zang project* is any directory tree whose ``pyproject.toml`` contains a
 ``[tool.zang]`` table. The :class:`Project` object is the in-memory view of that
 configuration plus the resolved filesystem layout.
 
-``[tool.zang]`` schema (see also ARCHITECTURE.md):
-    package        : str        import package name (the ``src/<package>/`` dir).
-    modules        : list[str]  Cython module names compiled into the package; each
-                                ``<m>`` maps to ``src/<package>/<m>.pyx`` and the
-                                extension ``<package>.<m>``.
-    c-dependencies : list[str]  Conan package references (``name/version``).
-                                Conan is bootstrapped on first use; an empty list
-                                means no C/C++ deps and no Conan invocation.
+``[tool.zang]`` schema:
+    package        : str          import package name (the ``src/<package>/`` dir).
+    modules        : list[str]    Cython module names compiled into the package; each
+                                   ``<m>`` maps to ``src/<package>/<m>.pyx`` and the
+                                   extension ``<package>.<m>``.
+    c-dependencies : list[table]  Local C/C++ dependencies (see :class:`CDependency`),
+                                   copied into ``include/<name>`` / ``lib/<name>`` by
+                                   ``zang add-c``. An empty list means no C deps.
 
-Reads inside the tool use ``tomlkit`` so that round-trip edits preserve the
+Reads/writes inside the tool use ``tomlkit`` so that round-trip edits preserve the
 user's formatting and comments. (Generated ``setup.py`` instead uses stdlib
-``tomllib`` for read-only access.)
+``tomllib`` for read-only access, since it never needs to write the file.)
 """
 
 from __future__ import annotations
@@ -27,7 +27,46 @@ from typing import Any, List, Mapping, Optional
 import tomlkit
 
 PYPROJECT_NAME = "pyproject.toml"
-ZANG_DIRNAME = ".zang"
+
+
+@dataclass
+class CDependency:
+    """A local C/C++ dependency registered via ``zang add-c``.
+
+    Attributes:
+        name: Dependency name; also the subdirectory name under ``include/``/``lib/``.
+        include: Project-root-relative path to the copied headers, or None if this
+            dependency contributes no include directory (unusual, but not enforced).
+        lib: Project-root-relative path to the copied library directory, or None for
+            a header-only dependency.
+        libraries: Linker library names (``-l<name>``) to pass to the extension.
+    """
+
+    name: str
+    include: Optional[str] = None
+    lib: Optional[str] = None
+    libraries: List[str] = field(default_factory=list)
+
+    @classmethod
+    def from_mapping(cls, data: Mapping[str, Any]) -> "CDependency":
+        """Build a :class:`CDependency` from a parsed TOML table."""
+        return cls(
+            name=str(data["name"]),
+            include=str(data["include"]) if data.get("include") else None,
+            lib=str(data["lib"]) if data.get("lib") else None,
+            libraries=[str(lib) for lib in data.get("libraries", [])],
+        )
+
+    def to_dict(self) -> "dict[str, Any]":
+        """Serialize back to a plain dict, omitting empty optional fields."""
+        data: "dict[str, Any]" = {"name": self.name}
+        if self.include:
+            data["include"] = self.include
+        if self.lib:
+            data["lib"] = self.lib
+        if self.libraries:
+            data["libraries"] = list(self.libraries)
+        return data
 
 
 @dataclass
@@ -38,14 +77,14 @@ class Project:
         root: Project root (directory containing ``pyproject.toml``).
         package: Import package name (``src/<package>/``).
         modules: Cython module names (each compiled to ``<package>.<module>``).
-        c_dependencies: Conan package references from ``[tool.zang]``
+        c_dependencies: Local C/C++ dependencies from ``[tool.zang]``
             ``c-dependencies``. Empty list means no C/C++ deps.
     """
 
     root: Path
     package: str
     modules: List[str] = field(default_factory=list)
-    c_dependencies: List[str] = field(default_factory=list)
+    c_dependencies: List[CDependency] = field(default_factory=list)
 
     @classmethod
     def find(cls, start: Optional[Path] = None) -> "Project":
@@ -76,7 +115,9 @@ class Project:
         table = read_zang_table(root / PYPROJECT_NAME)
         package = str(table["package"])
         modules = [str(m) for m in table.get("modules", ["_core"])]
-        c_dependencies = [str(d) for d in table.get("c-dependencies", [])]
+        c_dependencies = [
+            CDependency.from_mapping(dep) for dep in table.get("c-dependencies", [])
+        ]
         return cls(root=root, package=package, modules=modules, c_dependencies=c_dependencies)
 
     @property
@@ -90,13 +131,25 @@ class Project:
         return self.root / "src" / self.package
 
     @property
-    def zang_dir(self) -> Path:
-        """Absolute path to the per-project work directory (``.zang/``)."""
-        return self.root / ZANG_DIRNAME
+    def include_dir(self) -> Path:
+        """Absolute path to the project's ``include/`` directory."""
+        return self.root / "include"
+
+    @property
+    def lib_dir(self) -> Path:
+        """Absolute path to the project's ``lib/`` directory."""
+        return self.root / "lib"
 
     def module_sources(self) -> List[Path]:
         """Return the ``.pyx`` source paths for all configured modules."""
         return [self.src_dir / f"{m}.pyx" for m in self.modules]
+
+    def find_c_dependency(self, name: str) -> Optional[CDependency]:
+        """Return the registered :class:`CDependency` named ``name``, if any."""
+        for dep in self.c_dependencies:
+            if dep.name == name:
+                return dep
+        return None
 
 
 def _has_zang_table(pyproject: Path) -> bool:
@@ -147,27 +200,7 @@ def read_zang_table(pyproject: Path) -> Mapping[str, Any]:
     try:
         return doc["tool"]["zang"]
     except (KeyError, TypeError) as exc:
-        raise FileNotFoundError(
-            f"{pyproject} has no [tool.zang] table."
-        ) from exc
-
-
-def update_c_dependencies(pyproject: Path, deps: List[str]) -> None:
-    """Overwrite ``c-dependencies`` in ``[tool.zang]`` in place."""
-    pyproject = Path(pyproject)
-    doc = tomlkit.parse(pyproject.read_text(encoding="utf-8"))
-    tool = doc.get("tool")
-    if tool is None:
-        tool = tomlkit.table(is_super_table=True)
-        doc["tool"] = tool
-    zang = tool.get("zang")
-    if zang is None:
-        zang = tomlkit.table()
-        tool["zang"] = zang
-    arr = tomlkit.array()
-    arr.extend(deps)
-    zang["c-dependencies"] = arr
-    pyproject.write_text(tomlkit.dumps(doc), encoding="utf-8")
+        raise FileNotFoundError(f"{pyproject} has no [tool.zang] table.") from exc
 
 
 def write_zang_table(pyproject: Path, data: Mapping[str, Any]) -> None:
@@ -189,4 +222,32 @@ def write_zang_table(pyproject: Path, data: Mapping[str, Any]) -> None:
         tool["zang"] = zang
     for key, value in data.items():
         zang[key] = value
+    pyproject.write_text(tomlkit.dumps(doc), encoding="utf-8")
+
+
+def update_c_dependencies(pyproject: Path, deps: List[CDependency]) -> None:
+    """Overwrite ``[tool.zang.c-dependencies]`` as a TOML array of tables.
+
+    Args:
+        pyproject: Path to a ``pyproject.toml`` to edit in place.
+        deps: The full replacement list of C dependencies.
+    """
+    pyproject = Path(pyproject)
+    doc = tomlkit.parse(pyproject.read_text(encoding="utf-8"))
+    tool = doc.get("tool")
+    if tool is None:
+        tool = tomlkit.table(is_super_table=True)
+        doc["tool"] = tool
+    zang = tool.get("zang")
+    if zang is None:
+        zang = tomlkit.table()
+        tool["zang"] = zang
+
+    aot = tomlkit.aot()
+    for dep in deps:
+        table = tomlkit.table()
+        for key, value in dep.to_dict().items():
+            table[key] = value
+        aot.append(table)
+    zang["c-dependencies"] = aot
     pyproject.write_text(tomlkit.dumps(doc), encoding="utf-8")

@@ -13,21 +13,19 @@ from typing import List
 import pytest
 from typer.testing import CliRunner
 
-from zang import gitdeps, scaffold, uvtool
+from zang import scaffold, uvtool
 from zang.cli import app
+from zang.project import Project
 
 runner = CliRunner()
 
 ALL_COMMANDS = [
     "new",
-    "init",
     "build",
     "add",
     "remove",
     "add-c",
     "remove-c",
-    "add-git",
-    "remove-git",
     "run",
     "test",
     "clean",
@@ -70,8 +68,6 @@ def test_root_help_lists_all_commands() -> None:
 
 
 def test_no_args_prints_help_non_error() -> None:
-    # Acceptance Goal 1: bare `zang` prints help as a non-error (exit 0) via the
-    # invoke_without_command callback (P3 fix).
     result = runner.invoke(app, [])
     assert result.exit_code == 0
     assert "Usage" in result.output
@@ -93,10 +89,8 @@ def test_each_subcommand_help_works(cmd: str) -> None:
         ["build"],
         ["add", "rich"],
         ["remove", "rich"],
-        ["add-c", "zlib/1.3.1"],
-        ["remove-c", "zlib/1.3.1"],
-        ["add-git", "https://github.com/madler/zlib"],
-        ["remove-git", "zlib"],
+        ["add-c", "zlib", "--include", "."],
+        ["remove-c", "zlib"],
         ["run", "python", "-c", "print(1)"],
         ["test"],
         ["clean"],
@@ -138,12 +132,14 @@ def test_add_dev_appends_flag(tmp_path, monkeypatch, recorder) -> None:
     assert recorder[-1]["argv"] == ["uv", "add", "--dev", "pytest", "ruff"]
 
 
-def test_add_rejects_git_url(tmp_path, monkeypatch) -> None:
+def test_add_passes_git_url_straight_through(tmp_path, monkeypatch, recorder) -> None:
+    # There is no add-git command in the basic rebuild -- a git-URL-looking
+    # string is just uv's problem now.
     _make_project(tmp_path)
     monkeypatch.chdir(tmp_path)
     result = runner.invoke(app, ["add", "https://github.com/madler/zlib"])
-    assert result.exit_code == 1
-    assert "zang add-git" in result.output
+    assert result.exit_code == 0, result.output
+    assert recorder[-1]["argv"] == ["uv", "add", "https://github.com/madler/zlib"]
 
 
 def test_remove_builds_uv_remove_argv(tmp_path, monkeypatch, recorder) -> None:
@@ -163,7 +159,6 @@ def test_run_builds_uv_run_argv(tmp_path, monkeypatch, recorder) -> None:
 
 
 def test_test_forwards_positional_args(tmp_path, monkeypatch, recorder) -> None:
-    # Positional (non-option) extra args ARE forwarded correctly.
     _make_project(tmp_path)
     monkeypatch.chdir(tmp_path)
     result = runner.invoke(app, ["test", "tests/foo.py"])
@@ -172,8 +167,6 @@ def test_test_forwards_positional_args(tmp_path, monkeypatch, recorder) -> None:
 
 
 def test_test_forwards_option_args(tmp_path, monkeypatch, recorder) -> None:
-    # P2 fix: `test` now has context_settings(ignore_unknown_options) + ctx, so
-    # option-style extra args (e.g. -k NAME) forward through to pytest.
     _make_project(tmp_path)
     monkeypatch.chdir(tmp_path)
     result = runner.invoke(app, ["test", "-k", "nothing"])
@@ -204,7 +197,6 @@ def test_build_builds_setup_argv_with_zig_env(tmp_path, monkeypatch, recorder) -
     assert result.exit_code == 0, result.output
     last = recorder[-1]
     assert last["argv"] == ["uv", "run", "python", "setup.py", "build_ext", "--inplace"]
-    # zig compiler env must be supplied to the build subprocess
     env = last["env"]
     assert env is not None
     assert env["CC"] == "python -m ziglang cc"
@@ -230,41 +222,100 @@ def test_build_target_appends_target(tmp_path, monkeypatch, recorder) -> None:
     assert env["LDSHARED"].endswith("-target aarch64-linux-gnu")
 
 
-def test_add_c_invalid_reference_errors(tmp_path, monkeypatch, recorder) -> None:
-    _make_project(tmp_path)
-    monkeypatch.chdir(tmp_path)
-    result = runner.invoke(app, ["add-c", "not-a-valid-ref"])
-    assert result.exit_code != 0
-    assert recorder == []
-
-
 def test_clean_removes_artifacts(tmp_path, monkeypatch) -> None:
     _make_project(tmp_path)
     monkeypatch.chdir(tmp_path)
-    # create fake artefacts
     (tmp_path / "build").mkdir()
-    (tmp_path / ".zang").mkdir()
     (tmp_path / "src/demo/_core.c").write_text("/* generated */\n")
     so = tmp_path / "src/demo/_core.cpython-314-x86_64-linux-gnu.so"
     so.write_bytes(b"\x7fELF")
     result = runner.invoke(app, ["clean"])
     assert result.exit_code == 0, result.output
     assert not (tmp_path / "build").exists()
-    assert not (tmp_path / ".zang").exists()
     assert not (tmp_path / "src/demo/_core.c").exists()
     assert not so.exists()
 
 
+def test_clean_never_touches_include_or_lib(tmp_path, monkeypatch) -> None:
+    _make_project(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "include" / "zlib").mkdir(parents=True)
+    (tmp_path / "include" / "zlib" / "zlib.h").write_text("/* header */\n")
+    (tmp_path / "lib" / "zlib").mkdir(parents=True)
+    (tmp_path / "lib" / "zlib" / "libz.a").write_bytes(b"\x00")
+    result = runner.invoke(app, ["clean"])
+    assert result.exit_code == 0, result.output
+    assert (tmp_path / "include" / "zlib" / "zlib.h").exists()
+    assert (tmp_path / "lib" / "zlib" / "libz.a").exists()
+
+
 def test_new_passes_zig_env_to_uv_sync(tmp_path, monkeypatch, recorder) -> None:
-    # Observation-A fix: the editable-install compile during `uv sync` must use
-    # zig, so `new` passes builder.zig_env() to the sync subprocess.
     monkeypatch.chdir(tmp_path)
     result = runner.invoke(app, ["new", "demo", "--no-git"])
     assert result.exit_code == 0, result.output
     sync_calls = [c for c in recorder if c["argv"][:2] == ["uv", "sync"]]
     assert sync_calls, "expected a `uv sync` call"
+    assert "--no-install-project" in sync_calls[-1]["argv"]
     env = sync_calls[-1]["env"]
     assert env is not None and env.get("CC") == "python -m ziglang cc", env
+
+
+def test_new_builds_extension_separately_for_visible_progress(
+    tmp_path, monkeypatch, recorder
+) -> None:
+    # uv sync installs the project's own build in a hidden, captured step
+    # (only surfaced on failure) -- zang new instead syncs deps with
+    # --no-install-project (visible download progress) and then builds the
+    # extension itself via a plain `uv run` subprocess, which streams zig's
+    # actual compile commands live.
+    monkeypatch.chdir(tmp_path)
+    result = runner.invoke(app, ["new", "demo", "--no-git"])
+    assert result.exit_code == 0, result.output
+    build_calls = [
+        c
+        for c in recorder
+        if c["argv"] == ["uv", "run", "python", "setup.py", "build_ext", "--inplace"]
+    ]
+    assert build_calls, "expected zang to build the extension itself, not via uv sync"
+    env = build_calls[-1]["env"]
+    assert env is not None and env.get("CC") == "python -m ziglang cc", env
+
+
+def test_new_no_sync_skips_venv_and_sync(tmp_path, monkeypatch, recorder) -> None:
+    monkeypatch.chdir(tmp_path)
+    result = runner.invoke(app, ["new", "demo", "--no-git", "--no-sync"])
+    assert result.exit_code == 0, result.output
+    assert recorder == [], "no `uv venv`/`uv sync` calls expected with --no-sync"
+    # files are still rendered
+    assert (tmp_path / "demo" / "pyproject.toml").is_file()
+    assert (tmp_path / "demo" / "src" / "demo" / "_core.pyx").is_file()
+
+
+def test_new_without_no_sync_still_syncs_and_builds(tmp_path, monkeypatch, recorder) -> None:
+    monkeypatch.chdir(tmp_path)
+    result = runner.invoke(app, ["new", "demo", "--no-git"])
+    assert result.exit_code == 0, result.output
+    assert any(c["argv"][:2] == ["uv", "venv"] for c in recorder)
+    assert any(c["argv"][:2] == ["uv", "sync"] for c in recorder)
+    assert any(c["argv"][:2] == ["uv", "run"] for c in recorder)
+
+
+def test_new_reports_progress_for_deps_and_build(tmp_path, monkeypatch, recorder) -> None:
+    monkeypatch.chdir(tmp_path)
+    result = runner.invoke(app, ["new", "demo", "--no-git"])
+    assert result.exit_code == 0, result.output
+    output = result.output.lower()
+    assert "installed build dependencies" in output
+    assert "compiled the extension" in output
+
+
+def test_new_no_sync_skips_build_messages(tmp_path, monkeypatch, recorder) -> None:
+    monkeypatch.chdir(tmp_path)
+    result = runner.invoke(app, ["new", "demo", "--no-git", "--no-sync"])
+    assert result.exit_code == 0, result.output
+    output = result.output.lower()
+    assert "installed build dependencies" not in output
+    assert "compiled the extension" not in output
 
 
 def test_info_runs_in_project(tmp_path, monkeypatch, recorder) -> None:
@@ -277,112 +328,155 @@ def test_info_runs_in_project(tmp_path, monkeypatch, recorder) -> None:
 
 
 # ---------------------------------------------------------------------------
-# add-git / remove-git
+# add-c / remove-c (local include/lib dirs, no package manager)
 # ---------------------------------------------------------------------------
 
 
-@pytest.fixture
-def fake_gitdeps_install(monkeypatch):
-    """Patch gitdeps.install to skip actual cloning/building."""
-    from zang import gitdeps as gd
+def _fake_c_dep(tmp_path: Path, name: str = "zlib", with_lib: bool = True):
+    src_include = tmp_path.parent / f"{name}-include"
+    src_include.mkdir(exist_ok=True)
+    (src_include / f"{name}.h").write_text("/* header */\n")
+    src_lib = None
+    if with_lib:
+        src_lib = tmp_path.parent / f"{name}-lib"
+        src_lib.mkdir(exist_ok=True)
+        (src_lib / f"lib{name}.a").write_bytes(b"\x00")
+    return src_include, src_lib
 
-    monkeypatch.setattr(gd, "install", lambda project: gd.Flags())
 
-
-def test_add_git_valid_url_writes_pyproject(tmp_path, monkeypatch, fake_gitdeps_install) -> None:
+def test_add_c_copies_include_and_registers_dependency(tmp_path, monkeypatch) -> None:
     _make_project(tmp_path)
     monkeypatch.chdir(tmp_path)
-    result = runner.invoke(app, ["add-git", "https://github.com/madler/zlib", "--tag", "v1.3.1"])
-    assert result.exit_code == 0, result.output
-    deps = gitdeps.load_git_deps(_project(tmp_path))
-    assert len(deps) == 1
-    assert deps[0].name == "zlib"
-    assert deps[0].url == "https://github.com/madler/zlib"
-    assert deps[0].tag == "v1.3.1"
+    src_include, src_lib = _fake_c_dep(tmp_path)
 
-
-def test_add_git_custom_name(tmp_path, monkeypatch, fake_gitdeps_install) -> None:
-    _make_project(tmp_path)
-    monkeypatch.chdir(tmp_path)
     result = runner.invoke(
-        app, ["add-git", "https://github.com/madler/zlib", "--name", "mylib"]
+        app,
+        ["add-c", "zlib", "--include", str(src_include), "--lib", str(src_lib), "--library", "z"],
     )
     assert result.exit_code == 0, result.output
-    deps = gitdeps.load_git_deps(_project(tmp_path))
-    assert deps[0].name == "mylib"
+    assert (tmp_path / "include/zlib/zlib.h").is_file()
+    assert (tmp_path / "lib/zlib/libzlib.a").is_file()
+
+    project = Project.load(tmp_path)
+    dep = project.find_c_dependency("zlib")
+    assert dep is not None
+    assert dep.include == "include/zlib"
+    assert dep.lib == "lib/zlib"
+    assert dep.libraries == ["z"]
 
 
-def test_add_git_ref_option(tmp_path, monkeypatch, fake_gitdeps_install) -> None:
+def test_add_c_header_only_omits_lib(tmp_path, monkeypatch) -> None:
+    # A header-only dependency (no --lib) has no library file to link, so no
+    # -l<name> flag should be defaulted -- only a --lib dep gets that default.
     _make_project(tmp_path)
     monkeypatch.chdir(tmp_path)
+    src_include, _ = _fake_c_dep(tmp_path, name="headeronly", with_lib=False)
+
+    result = runner.invoke(app, ["add-c", "headeronly", "--include", str(src_include)])
+    assert result.exit_code == 0, result.output
+
+    project = Project.load(tmp_path)
+    dep = project.find_c_dependency("headeronly")
+    assert dep is not None
+    assert dep.lib is None
+    assert dep.libraries == []
+    assert "note" not in result.output.lower()
+
+
+def test_add_c_with_lib_defaults_library_name(tmp_path, monkeypatch) -> None:
+    _make_project(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    src_include, src_lib = _fake_c_dep(tmp_path, name="zlib", with_lib=True)
+
     result = runner.invoke(
-        app, ["add-git", "https://github.com/madler/zlib", "--ref", "develop"]
+        app, ["add-c", "zlib", "--include", str(src_include), "--lib", str(src_lib)]
     )
     assert result.exit_code == 0, result.output
-    deps = gitdeps.load_git_deps(_project(tmp_path))
-    assert deps[0].ref == "develop"
-    assert deps[0].tag is None
+
+    project = Project.load(tmp_path)
+    dep = project.find_c_dependency("zlib")
+    assert dep is not None
+    assert dep.libraries == ["zlib"]  # defaulted, with a printed caveat
+    assert "note" in result.output.lower()
 
 
-def test_add_git_invalid_url_errors(tmp_path, monkeypatch) -> None:
+def test_add_c_invalid_name_errors(tmp_path, monkeypatch) -> None:
     _make_project(tmp_path)
     monkeypatch.chdir(tmp_path)
-    result = runner.invoke(app, ["add-git", "not-a-url"])
-    assert result.exit_code != 0
-    assert "Error" in result.output or (result.stderr and "Error" in result.stderr)
-
-
-def test_add_git_duplicate_name_errors(tmp_path, monkeypatch, fake_gitdeps_install) -> None:
-    _make_project(tmp_path)
-    monkeypatch.chdir(tmp_path)
-    runner.invoke(app, ["add-git", "https://github.com/madler/zlib"])
-    result = runner.invoke(app, ["add-git", "https://github.com/madler/zlib"])
+    src_include, _ = _fake_c_dep(tmp_path, name="bad", with_lib=False)
+    result = runner.invoke(app, ["add-c", "../escape", "--include", str(src_include)])
     assert result.exit_code != 0
 
 
-def test_add_git_reverts_on_install_failure(tmp_path, monkeypatch) -> None:
-    from zang import gitdeps as gd
-
+def test_add_c_duplicate_without_force_errors(tmp_path, monkeypatch) -> None:
     _make_project(tmp_path)
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(gd, "install", lambda p: (_ for _ in ()).throw(RuntimeError("clone failed")))
-    original = (tmp_path / "pyproject.toml").read_text()
-    result = runner.invoke(app, ["add-git", "https://github.com/madler/zlib"])
+    src_include, _ = _fake_c_dep(tmp_path, name="zlib", with_lib=False)
+    runner.invoke(app, ["add-c", "zlib", "--include", str(src_include)])
+    result = runner.invoke(app, ["add-c", "zlib", "--include", str(src_include)])
     assert result.exit_code != 0
-    assert (tmp_path / "pyproject.toml").read_text() == original
 
 
-def test_remove_git_removes_dep(tmp_path, monkeypatch, fake_gitdeps_install) -> None:
+def test_add_c_force_overwrites(tmp_path, monkeypatch) -> None:
     _make_project(tmp_path)
     monkeypatch.chdir(tmp_path)
-    runner.invoke(app, ["add-git", "https://github.com/madler/zlib"])
-    result = runner.invoke(app, ["remove-git", "zlib"])
+    src_include, _ = _fake_c_dep(tmp_path, name="zlib", with_lib=False)
+    runner.invoke(app, ["add-c", "zlib", "--include", str(src_include)])
+    result = runner.invoke(app, ["add-c", "zlib", "--include", str(src_include), "--force"])
     assert result.exit_code == 0, result.output
-    deps = gitdeps.load_git_deps(_project(tmp_path))
-    assert deps == []
+    project = Project.load(tmp_path)
+    assert len([d for d in project.c_dependencies if d.name == "zlib"]) == 1
 
 
-def test_remove_git_not_found_errors(tmp_path, monkeypatch) -> None:
+def test_add_c_reverts_copied_files_on_pyproject_failure(tmp_path, monkeypatch) -> None:
     _make_project(tmp_path)
     monkeypatch.chdir(tmp_path)
-    result = runner.invoke(app, ["remove-git", "nonexistent"])
+    src_include, _ = _fake_c_dep(tmp_path, name="zlib", with_lib=False)
+
+    from zang import project as project_mod
+
+    def boom(*args, **kwargs):
+        raise RuntimeError("disk full")
+
+    monkeypatch.setattr(project_mod, "update_c_dependencies", boom)
+    # cli imported the name directly, so patch it there too
+    monkeypatch.setattr("zang.cli.update_c_dependencies", boom)
+
+    result = runner.invoke(app, ["add-c", "zlib", "--include", str(src_include)])
     assert result.exit_code != 0
+    assert not (tmp_path / "include/zlib").exists()
 
 
-def test_add_git_outside_project_errors(tmp_path, monkeypatch) -> None:
+def test_remove_c_removes_dependency_and_files(tmp_path, monkeypatch) -> None:
+    _make_project(tmp_path)
     monkeypatch.chdir(tmp_path)
-    result = runner.invoke(app, ["add-git", "https://github.com/madler/zlib"])
-    assert result.exit_code != 0
+    src_include, src_lib = _fake_c_dep(tmp_path)
+    runner.invoke(
+        app,
+        ["add-c", "zlib", "--include", str(src_include), "--lib", str(src_lib)],
+    )
+
+    result = runner.invoke(app, ["remove-c", "zlib"])
+    assert result.exit_code == 0, result.output
+    assert Project.load(tmp_path).find_c_dependency("zlib") is None
+    assert not (tmp_path / "include/zlib").exists()
+    assert not (tmp_path / "lib/zlib").exists()
 
 
-def test_remove_git_outside_project_errors(tmp_path, monkeypatch) -> None:
+def test_remove_c_keep_files(tmp_path, monkeypatch) -> None:
+    _make_project(tmp_path)
     monkeypatch.chdir(tmp_path)
-    result = runner.invoke(app, ["remove-git", "zlib"])
+    src_include, _ = _fake_c_dep(tmp_path, name="zlib", with_lib=False)
+    runner.invoke(app, ["add-c", "zlib", "--include", str(src_include)])
+
+    result = runner.invoke(app, ["remove-c", "zlib", "--keep-files"])
+    assert result.exit_code == 0, result.output
+    assert Project.load(tmp_path).find_c_dependency("zlib") is None
+    assert (tmp_path / "include/zlib").exists()
+
+
+def test_remove_c_not_found_errors(tmp_path, monkeypatch) -> None:
+    _make_project(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    result = runner.invoke(app, ["remove-c", "nonexistent"])
     assert result.exit_code != 0
-
-
-def _project(root: Path):
-    """Load a Project from a path without subprocess."""
-    from zang.project import Project
-
-    return Project.load(root)

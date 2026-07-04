@@ -1,4 +1,4 @@
-# Poopify — Agent Instructions
+# zang — Agent Instructions
 
 ## MANTRA
 
@@ -18,5 +18,11 @@ Never leave resolved work as open Issues or unmerged PRs. Check `gh issue list` 
 
 1. **Issue exists?** → proceed. **No Issue?** → create one first.
 2. Branch: `type/issue-<N>-short-slug`
-3. Commits: Conventional Commits + `Co-Authored-By: Claude Sonnet 4.6 <noreply@anthropic.com>`
+3. Commits: Conventional Commits + `Co-Authored-By: Claude Sonnet 5 <noreply@anthropic.com>`
 4. PR: `Closes #N` — no PR without a linked Issue
+
+## Project scope
+
+`zang` is a CLI that scaffolds Cython extension projects compiled **exclusively** by zig (the
+`ziglang` PyPI package) — never a system gcc/clang/MSVC. See `README.md` for usage and
+`ARCHITECTURE.md` for the module boundaries and build data-flow.

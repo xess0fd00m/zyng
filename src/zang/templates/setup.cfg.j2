@@ -1,0 +1,10 @@
+# Force distutils to use UnixCCompiler on every platform, including Windows.
+#
+# distutils otherwise defaults to MSVCCompiler on win32, which ignores the
+# CC/CXX/LDSHARED/AR env vars zig_env() sets -- it only ever looks for a real
+# MSVC install. zig's cc/c++ frontend understands Unix-style compiler flags
+# (-c, -o, -shared, -I, -L, -l) on every platform it targets, so forcing the
+# Unix-style compiler class here is what actually lets CC/CXX/LDSHARED/AR
+# reach the compiler on Windows too.
+[build_ext]
+compiler = unix

@@ -1,17 +1,9 @@
-# testbed projects are nested git repos — exclude from top-level tracking
-.testbed/
-
-# Python
 __pycache__/
 *.py[cod]
 *.egg-info/
-.eggs/
-dist/
-build/
+.pytest_cache/
 .venv/
-
-# uv
-uv.lock
-
-# zang artefacts
-.zang/
+.zig-cache/
+build/
+dist/
+.testbed/

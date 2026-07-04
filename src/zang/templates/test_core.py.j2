@@ -11,13 +11,9 @@ def test_hello_returns_string() -> None:
     result = hello()
     assert isinstance(result, str)
     assert len(result) > 0
-    return result
+
 
 def test_c_sqrt_correct() -> None:
     assert c_sqrt(4.0) == pytest.approx(2.0)
     assert c_sqrt(9.0) == pytest.approx(3.0)
     assert c_sqrt(2.0) == pytest.approx(math.sqrt(2.0))
-
-if __name__ == '__main__':
-    print(test_hello_returns_string())
-    test_c_sqrt_correct()

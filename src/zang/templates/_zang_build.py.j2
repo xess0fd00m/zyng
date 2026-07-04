@@ -3,14 +3,31 @@
 # every hook to setuptools.build_meta, so `uv build` compiles with zig rather
 # than the system gcc.  sys.executable is the isolated-env Python that carries
 # the ziglang package (declared in [build-system].requires).
+#
+# This must independently set every var setup.py's zig_env() sets (ARFLAGS,
+# LDCXXSHARED, ...) -- a bare `uv build` invokes this backend directly with no
+# wrapping zang process to inherit those from.
 import os
 import sys
 
-_zig = f"{sys.executable} -m ziglang"
+# distutils' set_executables() runs these strings through split_quoted(),
+# which follows Unix shell-like backslash-escape rules and silently *strips*
+# every backslash it finds (e.g. "C:\Users\...\python.exe" becomes
+# "C:UsersPython.exe" -- not a typo, that's really what happens). Windows
+# accepts forward slashes in paths just as well, and split_quoted() leaves
+# them untouched, so normalize sys.executable before embedding it here.
+_python = sys.executable.replace("\\", "/")
+_zig = f"{_python} -m ziglang"
 os.environ["CC"] = f"{_zig} cc"
 os.environ["CXX"] = f"{_zig} c++"
 os.environ["LDSHARED"] = f"{_zig} cc -shared"
+os.environ["LDCXXSHARED"] = f"{_zig} c++ -shared"
 os.environ["AR"] = f"{_zig} ar"
+os.environ["ARFLAGS"] = "rcs"
+
+if sys.platform == "darwin":
+    os.environ["LDSHARED"] += " -undefined dynamic_lookup"
+    os.environ["LDCXXSHARED"] += " -undefined dynamic_lookup"
 
 from setuptools.build_meta import *  # noqa: F401, F403, E402
 from setuptools.build_meta import __all__  # noqa: F401, E402

@@ -86,6 +86,19 @@ def test_generated_setup_py_blanks_missing_sysconfig_vars(tmp_path: Path) -> Non
     assert "_config_vars.get(_key) is None" in src
 
 
+def test_zang_build_shim_normalizes_windows_backslashes(tmp_path: Path) -> None:
+    # distutils' set_executables() runs CC/CXX/LDSHARED/AR strings through
+    # split_quoted(), which follows Unix shell backslash-escape rules and
+    # silently strips every backslash from a raw sys.executable on Windows.
+    # Forward slashes survive that parsing and Windows accepts them fine, so
+    # the shim must normalize sys.executable before embedding it.
+    scaffold.render_project(tmp_path, name="demo", python="3.11")
+    src = (tmp_path / "_zang_build.py").read_text()
+    assert 'sys.executable.replace("\\\\", "/")' in src
+    assert "ARFLAGS" in src
+    assert "LDCXXSHARED" in src
+
+
 def test_setup_cfg_forces_unix_compiler(tmp_path: Path) -> None:
     # Windows' distutils defaults to MSVCCompiler, which ignores CC/CXX/
     # LDSHARED/AR entirely and demands a real MSVC install. Forcing the unix

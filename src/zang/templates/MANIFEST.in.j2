@@ -1,0 +1,14 @@
+# Ship Cython sources in the sdist so the wheel can build from it.
+# (Cython rewrites Extension sources to .c, so .pyx files are not picked up
+# automatically.) Both .pyx and the generated .c are included, plus the
+# hand-authored .pyi stub and py.typed marker so they ship next to the
+# compiled extension in the wheel.
+# If you add Cython headers (.pxd) or includes (.pxi), add them here too, e.g.:
+#   recursive-include src *.pxd *.pxi
+recursive-include src *.pyx *.c *.pyi py.typed
+recursive-include include *
+recursive-include lib *
+include README.md
+include pyproject.toml
+include setup.py
+include _zang_build.py

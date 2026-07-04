@@ -1,0 +1,435 @@
+"""Command-line interface for ``zang`` (Typer application).
+
+Command map (CLI name -> function):
+    new        -> new          create a new project in a new directory
+    build      -> build        compile the Cython extension(s) via zig
+    add        -> add          add a Python dependency (uv add)
+    remove     -> remove       remove a Python dependency (uv remove)
+    add-c      -> add_c        add a local C/C++ include/lib dependency
+    remove-c   -> remove_c     remove a local C/C++ dependency
+    run        -> run          run a command inside the project venv (uv run)
+    test       -> test         run the project test suite (pytest)
+    clean      -> clean        remove build artefacts
+    info       -> info         print resolved project configuration
+"""
+
+from __future__ import annotations
+
+import re
+import shutil
+import subprocess
+from pathlib import Path
+from typing import List, Optional
+
+import typer
+from rich.console import Console
+from rich.markup import escape
+from rich.table import Table
+
+from zang import builder, scaffold, uvtool
+from zang.project import CDependency, Project, update_c_dependencies
+
+app = typer.Typer(
+    name="zang",
+    help="Scaffold and manage Cython projects compiled with zig and managed by uv.",
+    add_completion=False,
+    invoke_without_command=True,
+)
+
+console = Console()
+err_console = Console(stderr=True)
+
+_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_-]*$")
+
+
+@app.callback(invoke_without_command=True)
+def _main(ctx: typer.Context) -> None:
+    """Print help and exit cleanly when no sub-command is given."""
+    if ctx.invoked_subcommand is None:
+        console.print(ctx.get_help())
+        raise typer.Exit(0)
+
+
+def _load_project() -> Project:
+    """Locate and load the current zang project, or exit cleanly."""
+    try:
+        return Project.find()
+    except FileNotFoundError as exc:
+        err_console.print(f"[bold red]Error:[/] {escape(str(exc))}")
+        raise typer.Exit(1)
+
+
+def _scaffold_and_setup(root: Path, name: str, python: str, no_git: bool) -> None:
+    """Render the project, create the venv, sync deps, and init git."""
+    scaffold.render_project(root, name=name, python=python)
+    console.print(f"  scaffolded [bold]{name}[/] into [cyan]{root}[/]")
+
+    uvtool.venv(root, python=python)
+    # uv sync editable-installs the project, which compiles the Cython
+    # extension. Route that compile through zig (env passes through uv's build
+    # isolation) so scaffolding never touches the system C compiler.
+    uvtool.sync(root, dev=True, env=builder.zig_env())
+    console.print("  created venv and synced dependencies")
+
+    if not no_git:
+        if shutil.which("git"):
+            uvtool._run(["git", "init", "-q"], cwd=root)
+            console.print("  initialised git repository")
+        else:
+            err_console.print(
+                "[yellow]warning:[/] git not found on PATH; skipping 'git init'"
+            )
+
+
+@app.command()
+def new(
+    name: str = typer.Argument(..., help="Project name; also the new directory name."),
+    python: str = typer.Option(
+        "3.11",
+        "--python",
+        help="Minimum Python version for the generated project (requires-python).",
+    ),
+    no_git: bool = typer.Option(
+        False,
+        "--no-git",
+        help="Do not run 'git init' in the new project.",
+    ),
+) -> None:
+    """Create a new Cython project in a new directory ``./<name>/``."""
+    root = Path.cwd() / name
+    if root.exists() and any(root.iterdir()):
+        err_console.print(
+            f"[bold red]Error:[/] destination [cyan]{root}[/] already exists "
+            "and is not empty."
+        )
+        raise typer.Exit(1)
+    root.mkdir(parents=True, exist_ok=True)
+    try:
+        _scaffold_and_setup(root, name, python, no_git)
+    except Exception as exc:  # pragma: no cover - surfaced to the user
+        err_console.print(f"[bold red]Error:[/] {escape(str(exc))}")
+        raise typer.Exit(1)
+    console.print(f"[bold green]Created[/] project [bold]{name}[/].")
+
+
+@app.command()
+def build(
+    release: bool = typer.Option(
+        False,
+        "--release",
+        help="Build optimised (-O3) instead of the default (-O2).",
+    ),
+    target: Optional[str] = typer.Option(
+        None,
+        "--target",
+        help="Cross-compile to this zig target triple (e.g. aarch64-linux-gnu).",
+    ),
+) -> None:
+    """Compile the project's Cython extension(s) in-place using zig."""
+    project = _load_project()
+    mode = "release (-O3)" if release else "debug (-O2)"
+    tgt = f" for target [cyan]{target}[/]" if target else ""
+    console.print(f"Building [bold]{project.package}[/] ({mode}){tgt}...")
+    try:
+        builder.build(project, release=release, target=target)
+    except Exception as exc:
+        err_console.print(f"[bold red]Build failed:[/] {escape(str(exc))}")
+        raise typer.Exit(1)
+    console.print("[bold green]Build complete.[/]")
+
+
+@app.command()
+def add(
+    packages: List[str] = typer.Argument(..., help="Python distribution(s) to add."),
+    dev: bool = typer.Option(
+        False,
+        "--dev",
+        help="Add to the 'dev' dependency group instead of project dependencies.",
+    ),
+) -> None:
+    """Add Python dependency(ies) to the project (delegates to ``uv add``)."""
+    project = _load_project()
+    try:
+        uvtool.add(project.root, packages, dev=dev)
+    except Exception as exc:
+        err_console.print(f"[bold red]Error:[/] {escape(str(exc))}")
+        raise typer.Exit(1)
+
+
+@app.command()
+def remove(
+    packages: List[str] = typer.Argument(..., help="Python distribution(s) to remove."),
+    dev: bool = typer.Option(
+        False,
+        "--dev",
+        help="Remove from the 'dev' dependency group instead of project dependencies.",
+    ),
+) -> None:
+    """Remove Python dependency(ies) from the project (delegates to ``uv remove``)."""
+    project = _load_project()
+    try:
+        uvtool.remove(project.root, packages, dev=dev)
+    except Exception as exc:
+        err_console.print(f"[bold red]Error:[/] {escape(str(exc))}")
+        raise typer.Exit(1)
+
+
+@app.command("add-c")
+def add_c(
+    name: str = typer.Argument(..., help="Name for this C/C++ dependency."),
+    include: Path = typer.Option(
+        ...,
+        "--include",
+        exists=True,
+        file_okay=False,
+        help="Directory of headers to copy into include/<name>.",
+    ),
+    lib: Optional[Path] = typer.Option(
+        None,
+        "--lib",
+        exists=True,
+        file_okay=False,
+        help="Directory of prebuilt libraries to copy into lib/<name> (omit for header-only deps).",
+    ),
+    library: List[str] = typer.Option(
+        [],
+        "--library",
+        help="Linker library name(s) (-l<name>). Defaults to <name> if omitted.",
+    ),
+    force: bool = typer.Option(
+        False,
+        "--force",
+        help="Overwrite an existing dependency with the same name.",
+    ),
+) -> None:
+    """Copy a local C/C++ dependency into the project and register it."""
+    project = _load_project()
+
+    if not _NAME_RE.match(name):
+        err_console.print(
+            f"[bold red]Error:[/] {escape(repr(name))} is not a valid dependency name "
+            "(use letters, digits, '_' or '-', starting with a letter or '_')."
+        )
+        raise typer.Exit(1)
+
+    if project.find_c_dependency(name) is not None and not force:
+        err_console.print(
+            f"[bold red]Error:[/] a C dependency named [cyan]{name}[/] already exists. "
+            f"Use --force, or 'zang remove-c {name}' first."
+        )
+        raise typer.Exit(1)
+
+    dest_include = project.include_dir / name
+    dest_lib = project.lib_dir / name if lib is not None else None
+
+    try:
+        if dest_include.exists():
+            shutil.rmtree(dest_include)
+        shutil.copytree(include, dest_include)
+        if lib is not None:
+            if dest_lib.exists():
+                shutil.rmtree(dest_lib)
+            shutil.copytree(lib, dest_lib)
+    except Exception as exc:
+        err_console.print(f"[bold red]Error copying dependency files:[/] {escape(str(exc))}")
+        raise typer.Exit(1)
+
+    if library:
+        libraries = list(library)
+    elif dest_lib is not None:
+        # Only default a -l<name> link flag when a lib/ dir was actually
+        # copied -- a header-only dependency has no library file to link.
+        libraries = [name]
+        console.print(
+            f"[yellow]note:[/] no --library given; assuming linker name '{name}'. "
+            "Override with --library if the actual library file differs "
+            "(e.g. zlib's binary is 'libz', not 'libzlib')."
+        )
+    else:
+        libraries = []
+
+    dep = CDependency(
+        name=name,
+        include=str(dest_include.relative_to(project.root)),
+        lib=str(dest_lib.relative_to(project.root)) if dest_lib is not None else None,
+        libraries=libraries,
+    )
+    deps = [d for d in project.c_dependencies if d.name != name] + [dep]
+    try:
+        update_c_dependencies(project.pyproject_path, deps)
+    except Exception as exc:
+        shutil.rmtree(dest_include, ignore_errors=True)
+        if dest_lib is not None:
+            shutil.rmtree(dest_lib, ignore_errors=True)
+        err_console.print(f"[bold red]Error:[/] {escape(str(exc))}")
+        err_console.print("[yellow]Reverted copied files; no changes were kept.[/]")
+        raise typer.Exit(1)
+
+    detail = f"include={dep.include}"
+    if dep.lib:
+        detail += f", lib={dep.lib}"
+    detail += f", libraries={','.join(libraries)}"
+    console.print(f"[bold green]Added[/] C dependency [bold]{name}[/] ({detail}).")
+    console.print("Run [cyan]zang build[/] to pick it up.")
+
+
+@app.command("remove-c")
+def remove_c(
+    name: str = typer.Argument(..., help="Name of the C dependency to remove."),
+    keep_files: bool = typer.Option(
+        False,
+        "--keep-files",
+        help="Keep the copied include/lib directories on disk.",
+    ),
+) -> None:
+    """Remove a registered C/C++ dependency, and its copied files by default."""
+    project = _load_project()
+    if project.find_c_dependency(name) is None:
+        err_console.print(f"[bold red]Error:[/] no C dependency named [cyan]{name}[/].")
+        raise typer.Exit(1)
+
+    remaining = [d for d in project.c_dependencies if d.name != name]
+    try:
+        update_c_dependencies(project.pyproject_path, remaining)
+    except Exception as exc:
+        err_console.print(f"[bold red]Error:[/] {escape(str(exc))}")
+        raise typer.Exit(1)
+
+    if not keep_files:
+        shutil.rmtree(project.include_dir / name, ignore_errors=True)
+        shutil.rmtree(project.lib_dir / name, ignore_errors=True)
+
+    console.print(f"[bold green]Removed[/] C dependency [bold]{name}[/].")
+
+
+@app.command(
+    context_settings={"allow_extra_args": True, "ignore_unknown_options": True},
+)
+def run(
+    ctx: typer.Context,
+    args: Optional[List[str]] = typer.Argument(
+        None, help="Command and arguments to run inside the project venv."
+    ),
+) -> None:
+    """Run a command inside the project's uv venv (delegates to ``uv run``)."""
+    project = _load_project()
+    cmd: List[str] = list(args or [])
+    cmd += list(ctx.args)
+    if not cmd:
+        err_console.print("[bold red]Error:[/] no command given to run.")
+        raise typer.Exit(1)
+    try:
+        uvtool.run(project.root, cmd)
+    except Exception as exc:
+        err_console.print(f"[bold red]Error:[/] {escape(str(exc))}")
+        raise typer.Exit(1)
+
+
+@app.command(
+    context_settings={"allow_extra_args": True, "ignore_unknown_options": True},
+)
+def test(
+    ctx: typer.Context,
+    args: Optional[List[str]] = typer.Argument(
+        None, help="Extra arguments forwarded to pytest."
+    ),
+) -> None:
+    """Run the project's test suite (``uv run pytest``)."""
+    project = _load_project()
+    extra: List[str] = list(args or [])
+    extra += list(ctx.args)
+    cmd: List[str] = ["pytest", *extra]
+    try:
+        uvtool.run(project.root, cmd)
+    except subprocess.CalledProcessError as exc:
+        if exc.returncode == 5:
+            console.print("[yellow]warning:[/] no tests collected.")
+            return
+        raise typer.Exit(exc.returncode)
+    except Exception as exc:
+        err_console.print(f"[bold red]Error:[/] {escape(str(exc))}")
+        raise typer.Exit(1)
+
+
+@app.command()
+def clean() -> None:
+    """Remove build artefacts (build/, generated *.c, *.so/*.pyd)."""
+    project = _load_project()
+    root = project.root
+    removed: List[str] = []
+
+    def _rm(path: Path) -> None:
+        if path.is_dir():
+            shutil.rmtree(path, ignore_errors=True)
+            removed.append(str(path.relative_to(root)))
+        elif path.exists():
+            path.unlink()
+            removed.append(str(path.relative_to(root)))
+
+    _rm(root / "build")
+
+    src_dir = project.src_dir
+    if src_dir.is_dir():
+        for pyx in src_dir.glob("*.pyx"):
+            _rm(pyx.with_suffix(".c"))
+
+    src_parent = root / "src"
+    for pattern in ("**/*.so", "**/*.pyd"):
+        for ext in src_parent.glob(pattern):
+            _rm(ext)
+
+    if removed:
+        console.print("[bold green]Cleaned:[/] " + ", ".join(sorted(removed)))
+    else:
+        console.print("Nothing to clean.")
+
+
+@app.command()
+def info() -> None:
+    """Print the resolved ``[tool.zang]`` configuration and environment."""
+    project = _load_project()
+
+    cfg = Table(title="zang project", show_header=False, title_justify="left")
+    cfg.add_column("key", style="bold cyan")
+    cfg.add_column("value")
+    cfg.add_row("root", str(project.root))
+    cfg.add_row("package", project.package)
+    cfg.add_row("modules", ", ".join(project.modules) or "(none)")
+    cfg.add_row(
+        "sources",
+        ", ".join(str(p.relative_to(project.root)) for p in project.module_sources()),
+    )
+    console.print(cfg)
+
+    if project.c_dependencies:
+        deps = Table(title="c-dependencies", title_justify="left")
+        deps.add_column("name", style="bold cyan")
+        deps.add_column("include")
+        deps.add_column("lib")
+        deps.add_column("libraries")
+        for dep in project.c_dependencies:
+            deps.add_row(dep.name, dep.include or "-", dep.lib or "-", ", ".join(dep.libraries))
+        console.print(deps)
+
+    zig_version = "unknown"
+    try:
+        proc = uvtool.run(
+            project.root, ["python", "-m", "ziglang", "version"], capture=True
+        )
+        if getattr(proc, "stdout", None):
+            zig_version = proc.stdout.strip()
+    except Exception as exc:  # ziglang not installed / venv missing
+        zig_version = f"unavailable ({escape(str(exc))})"
+    console.print(f"\n[bold]zig:[/] {zig_version}")
+
+    env = builder.zig_env()
+    wiring = Table(title="compiler wiring", show_header=False, title_justify="left")
+    wiring.add_column("var", style="bold cyan")
+    wiring.add_column("value")
+    for key in ("CC", "CXX", "LDSHARED", "AR", "CFLAGS"):
+        wiring.add_row(key, env[key])
+    console.print(wiring)
+
+
+if __name__ == "__main__":  # pragma: no cover
+    app()

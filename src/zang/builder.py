@@ -36,13 +36,14 @@ def zig_env(target: Optional[str] = None, release: bool = False) -> "dict[str, s
     """Return the environment overrides that make distutils compile with zig.
 
     The returned mapping is meant to be merged onto ``os.environ`` for the
-    ``setup.py build_ext`` subprocess. It sets the four distutils compiler
-    hooks plus optimisation flags:
+    ``setup.py build_ext`` subprocess. It sets the distutils compiler hooks
+    plus optimisation flags:
 
         CC       = "python -m ziglang cc"
         CXX      = "python -m ziglang c++"
         LDSHARED = "python -m ziglang cc -shared"
         AR       = "python -m ziglang ar"
+        ARFLAGS  = "rcs"
         CFLAGS   = "-O3" if release else "-O2"
 
     When ``target`` is given (cross-compilation), ``-target <triple>`` is
@@ -55,6 +56,15 @@ def zig_env(target: Optional[str] = None, release: bool = False) -> "dict[str, s
         ``-undefined dynamic_lookup`` (and zig accepts ``-shared`` there) so
         that Python extension symbols resolve lazily against the host
         interpreter.
+
+    Windows caveat:
+        distutils' ``customize_compiler`` unconditionally builds an archiver
+        string as ``AR + ' ' + os.environ.get('ARFLAGS', <sysconfig default>)``.
+        Windows' sysconfig has no ``ARFLAGS`` entry at all (it's a POSIX
+        Makefile concept), so without an explicit ``ARFLAGS`` env var that
+        falls back to ``None`` and the concatenation raises a ``TypeError``
+        before the build ever gets to invoke a compiler. Exporting ``ARFLAGS``
+        ourselves guarantees a real string on every platform.
 
     Args:
         target: Optional zig target triple for cross-compilation.
@@ -81,6 +91,7 @@ def zig_env(target: Optional[str] = None, release: bool = False) -> "dict[str, s
         "CXX": cxx,
         "LDSHARED": ldshared,
         "AR": _ZIG_AR,
+        "ARFLAGS": "rcs",
         "CFLAGS": "-O3" if release else "-O2",
     }
 

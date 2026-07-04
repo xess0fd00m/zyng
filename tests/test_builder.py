@@ -15,9 +15,10 @@ def test_default_env_contract(monkeypatch) -> None:
     assert env["CXX"] == "python -m ziglang c++"
     assert env["LDSHARED"] == "python -m ziglang cc -shared"
     assert env["AR"] == "python -m ziglang ar"
+    assert env["ARFLAGS"] == "rcs"
     assert env["CFLAGS"] == "-O2"
     # exactly these keys, nothing else
-    assert set(env) == {"CC", "CXX", "LDSHARED", "AR", "CFLAGS"}
+    assert set(env) == {"CC", "CXX", "LDSHARED", "AR", "ARFLAGS", "CFLAGS"}
 
 
 def test_release_sets_o3(monkeypatch) -> None:

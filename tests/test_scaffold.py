@@ -72,6 +72,17 @@ def test_generated_setup_py_compiles(tmp_path: Path) -> None:
     assert "*.pyi" in src
 
 
+def test_generated_setup_py_blanks_none_sysconfig_vars(tmp_path: Path) -> None:
+    # Windows' sysconfig leaves vars like CCSHARED unset (None), and distutils'
+    # customize_compiler() concatenates them into command strings with no
+    # environment-variable override available -- setup.py must neutralize any
+    # None config var itself, not just the known CFLAGS-family ones.
+    scaffold.render_project(tmp_path, name="demo", python="3.10")
+    src = (tmp_path / "setup.py").read_text()
+    assert "sysconfig.get_config_vars()" in src
+    assert "_value is None" in src
+
+
 def test_setup_cfg_forces_unix_compiler(tmp_path: Path) -> None:
     # Windows' distutils defaults to MSVCCompiler, which ignores CC/CXX/
     # LDSHARED/AR entirely and demands a real MSVC install. Forcing the unix

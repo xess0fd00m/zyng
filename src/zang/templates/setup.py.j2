@@ -32,6 +32,8 @@ try:  # tomllib is stdlib on Python 3.11+; fall back to tomli on 3.10
 except ModuleNotFoundError:  # pragma: no cover
     import tomli as tomllib
 
+_config_vars = sysconfig.get_config_vars()
+
 # Some CPython builds bake distro-specific flags (e.g. -flto=auto) into their
 # sysconfig CFLAGS/OPT. distutils *appends* our CC/CFLAGS env overrides to
 # those inherited flags rather than replacing them, and zig's clang-based cc
@@ -39,7 +41,18 @@ except ModuleNotFoundError:  # pragma: no cover
 # zig_env() already supplies the only CFLAGS this project wants, blank out the
 # inherited ones so they can't leak into the compile line.
 for _key in ("CFLAGS", "OPT", "BASECFLAGS", "PY_CFLAGS", "PY_CFLAGS_NODIST"):
-    sysconfig.get_config_vars()[_key] = ""
+    _config_vars[_key] = ""
+
+# Some platforms (notably Windows) leave several other config vars unset
+# (None) that distutils' customize_compiler() unconditionally concatenates
+# into command strings -- e.g. `compiler_so = cc_cmd + ' ' + ccshared`, where
+# CCSHARED has no environment-variable override at all (unlike CC/CXX/
+# LDSHARED/AR/ARFLAGS, which zig_env() covers). Blank any remaining None to
+# "" so those concatenations can't raise "can only concatenate str (not
+# NoneType)" before a compiler is ever invoked.
+for _key, _value in list(_config_vars.items()):
+    if _value is None:
+        _config_vars[_key] = ""
 
 from setuptools import Extension, setup
 

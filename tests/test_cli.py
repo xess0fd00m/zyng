@@ -277,6 +277,23 @@ def test_new_without_no_sync_still_syncs(tmp_path, monkeypatch, recorder) -> Non
     assert any(c["argv"][:2] == ["uv", "sync"] for c in recorder)
 
 
+def test_new_warns_before_slow_build_step(tmp_path, monkeypatch, recorder) -> None:
+    # uv captures a custom PEP 517 backend's build output and only surfaces it
+    # on failure, so a successful (sometimes slow, cold-cache) build looks
+    # like a static spinner with no detail -- zang should set expectations.
+    monkeypatch.chdir(tmp_path)
+    result = runner.invoke(app, ["new", "demo", "--no-git"])
+    assert result.exit_code == 0, result.output
+    assert "compiling the extension" in result.output.lower()
+
+
+def test_new_no_sync_skips_slow_build_warning(tmp_path, monkeypatch, recorder) -> None:
+    monkeypatch.chdir(tmp_path)
+    result = runner.invoke(app, ["new", "demo", "--no-git", "--no-sync"])
+    assert result.exit_code == 0, result.output
+    assert "compiling the extension" not in result.output.lower()
+
+
 def test_info_runs_in_project(tmp_path, monkeypatch, recorder) -> None:
     _make_project(tmp_path)
     monkeypatch.chdir(tmp_path)

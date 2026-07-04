@@ -76,6 +76,14 @@ def _scaffold_and_setup(
         # uv sync editable-installs the project, which compiles the Cython
         # extension. Route that compile through zig (env passes through uv's
         # build isolation) so scaffolding never touches the system C compiler.
+        # uv captures a custom PEP 517 backend's build output and only shows
+        # it on failure, so a successful build looks like a static/slow
+        # spinner with no detail -- warn that this step can take a while,
+        # especially on a cold zig/Cython cache, so it doesn't read as hung.
+        console.print(
+            "  compiling the extension via zig (this can take a minute on "
+            "a cold cache)..."
+        )
         uvtool.sync(root, dev=True, env=builder.zig_env())
         console.print("  created venv and synced dependencies")
 

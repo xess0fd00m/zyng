@@ -15,11 +15,14 @@ dependencies = []
 package = "{{ package }}"
 modules = [{% for m in modules %}"{{ m }}"{% if not loop.last %}, {% endif %}{% endfor %}]
 c-dependencies = []
+vendor-zig = {{ "true" if vendor_zig else "false" }}
 
 [dependency-groups]
 dev = [
     "cython>=3.1",
+{%- if vendor_zig %}
     "ziglang>=0.13",
+{%- endif %}
     "setuptools>=74.1",
     "pytest>=8.0",
 ]

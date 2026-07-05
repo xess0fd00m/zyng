@@ -35,13 +35,15 @@ TEMPLATES_PACKAGE = "zang.templates"
 DEFAULT_MODULE = "_core"
 
 
-def render_project(dest: Path, name: str, python: str) -> None:
+def render_project(dest: Path, name: str, python: str, vendor_zig: bool = False) -> None:
     """Render the full project skeleton into ``dest``.
 
     Args:
         dest: Target project root directory (created if missing).
         name: Human-facing project/distribution name.
         python: Minimum Python version string, e.g. ``"3.10"``.
+        vendor_zig: Pin a per-project ``ziglang`` dev dependency instead of
+            using the ``ziglang`` env shared across all zang projects.
     """
     dest = Path(dest)
     package = package_slug(name)
@@ -51,6 +53,7 @@ def render_project(dest: Path, name: str, python: str) -> None:
         "package": package,
         "python": python,
         "modules": modules,
+        "vendor_zig": vendor_zig,
     }
 
     src_dir = dest / "src" / package

@@ -88,9 +88,56 @@ def test_non_macos_has_no_dynamic_lookup(monkeypatch) -> None:
     assert "dynamic_lookup" not in builder.zig_env()["LDCXXSHARED"]
 
 
-def test_compile_env_is_zig_env_passthrough(monkeypatch) -> None:
+def test_compile_env_vendored_uses_bare_python(monkeypatch) -> None:
     monkeypatch.setattr(builder.sys, "platform", "linux")
-    project = Project(root=Path("/tmp/demo"), package="demo", modules=["_core"])
-    assert builder.compile_env(project, release=True, target="aarch64-linux-gnu") == (
-        builder.zig_env(release=True, target="aarch64-linux-gnu")
+    project = Project(
+        root=Path("/tmp/demo"), package="demo", modules=["_core"], vendor_zig=True
     )
+    assert builder.compile_env(project, release=True, target="aarch64-linux-gnu") == (
+        builder.zig_env(release=True, target="aarch64-linux-gnu", python="python")
+    )
+
+
+def test_ziglang_python_vendored_is_bare_python() -> None:
+    assert builder.ziglang_python(vendor_zig=True) == "python"
+
+
+def test_ziglang_python_shared_resolves_existing_env(monkeypatch, tmp_path) -> None:
+    tool_root = tmp_path / "tools"
+    bin_dir = "Scripts" if builder.sys.platform == "win32" else "bin"
+    exe = "python.exe" if builder.sys.platform == "win32" else "python"
+    python_path = tool_root / "ziglang" / bin_dir / exe
+    python_path.parent.mkdir(parents=True)
+    python_path.touch()
+
+    monkeypatch.setattr(builder.uvtool, "tool_dir", lambda: tool_root)
+    installed = []
+    monkeypatch.setattr(builder.uvtool, "tool_install", lambda spec: installed.append(spec))
+
+    result = builder.ziglang_python(vendor_zig=False)
+
+    assert "\\" not in result
+    assert result == str(python_path).replace("\\", "/")
+    assert installed == []  # already present -- no install triggered
+
+
+def test_ziglang_python_shared_installs_when_missing(monkeypatch, tmp_path) -> None:
+    tool_root = tmp_path / "tools"  # ziglang/ subdir deliberately absent
+
+    monkeypatch.setattr(builder.uvtool, "tool_dir", lambda: tool_root)
+    installed = []
+    monkeypatch.setattr(builder.uvtool, "tool_install", lambda spec: installed.append(spec))
+
+    builder.ziglang_python(vendor_zig=False)
+
+    assert installed == [builder.ZIGLANG_SPEC]
+
+
+def test_compile_env_shared_uses_resolved_python(monkeypatch, tmp_path) -> None:
+    monkeypatch.setattr(builder.sys, "platform", "linux")
+    monkeypatch.setattr(builder, "ziglang_python", lambda vendor_zig: "/opt/zig/bin/python")
+    project = Project(
+        root=Path("/tmp/demo"), package="demo", modules=["_core"], vendor_zig=False
+    )
+    env = builder.compile_env(project)
+    assert env["CC"] == "/opt/zig/bin/python -m ziglang cc"

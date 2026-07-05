@@ -12,6 +12,10 @@ configuration plus the resolved filesystem layout.
     c-dependencies : list[table]  Local C/C++ dependencies (see :class:`CDependency`),
                                    copied into ``include/<name>`` / ``lib/<name>`` by
                                    ``zang add-c``. An empty list means no C deps.
+    vendor-zig     : bool         Whether this project pins its own ``ziglang`` dev
+                                   dependency (``zang new --vendor-zig``) instead of
+                                   using the ``ziglang`` env shared across all zang
+                                   projects. Defaults to False (shared).
 
 Reads/writes inside the tool use ``tomlkit`` so that round-trip edits preserve the
 user's formatting and comments. (Generated ``setup.py`` instead uses stdlib
@@ -79,12 +83,15 @@ class Project:
         modules: Cython module names (each compiled to ``<package>.<module>``).
         c_dependencies: Local C/C++ dependencies from ``[tool.zang]``
             ``c-dependencies``. Empty list means no C/C++ deps.
+        vendor_zig: Whether this project pins its own ``ziglang`` dev
+            dependency rather than using the env shared across projects.
     """
 
     root: Path
     package: str
     modules: List[str] = field(default_factory=list)
     c_dependencies: List[CDependency] = field(default_factory=list)
+    vendor_zig: bool = False
 
     @classmethod
     def find(cls, start: Optional[Path] = None) -> "Project":
@@ -118,7 +125,14 @@ class Project:
         c_dependencies = [
             CDependency.from_mapping(dep) for dep in table.get("c-dependencies", [])
         ]
-        return cls(root=root, package=package, modules=modules, c_dependencies=c_dependencies)
+        vendor_zig = bool(table.get("vendor-zig", False))
+        return cls(
+            root=root,
+            package=package,
+            modules=modules,
+            c_dependencies=c_dependencies,
+            vendor_zig=vendor_zig,
+        )
 
     @property
     def pyproject_path(self) -> Path:

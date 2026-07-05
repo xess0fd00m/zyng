@@ -110,6 +110,21 @@ def sync(
     _run(argv, cwd=cwd, env=env)
 
 
+def tool_dir() -> Path:
+    """Return uv's shared tool-install directory (``uv tool dir``)."""
+    result = _run([UV, "tool", "dir"], capture=True)
+    return Path(result.stdout.strip())
+
+
+def tool_install(spec: str) -> None:
+    """Install (or confirm already installed) a shared uv tool env (``uv tool install <spec>``).
+
+    Idempotent and near-instant when ``spec``'s package is already installed --
+    uv only does real work the first time.
+    """
+    _run([UV, "tool", "install", spec])
+
+
 def add(cwd: Path, packages: Sequence[str], dev: bool = False) -> None:
     """Add dependency(ies) to the project (``uv add [--dev] <packages>``)."""
     argv: List[str] = [UV, "add"]
@@ -159,6 +174,7 @@ def run(
     argv: Sequence[str],
     env: Optional[Mapping[str, str]] = None,
     capture: bool = False,
+    no_sync: bool = False,
 ) -> subprocess.CompletedProcess:
     """Run a command inside the project venv (``uv run <argv>``).
 
@@ -168,8 +184,16 @@ def run(
         env: Environment overrides merged onto ``os.environ`` (e.g. the zig
             compiler env).
         capture: Capture stdout as text instead of inheriting it.
+        no_sync: Pass ``--no-sync``, skipping ``uv run``'s implicit
+            sync-and-build-the-project step. Callers that already keep the
+            venv's dependencies up to date themselves (e.g. the dev loop's
+            ``setup.py build_ext --inplace``, which would otherwise trigger a
+            second, uncached compile of the extension through the project's
+            own PEP 517 backend in a throwaway build-isolation env on every
+            single call) should set this.
 
     Returns:
         The completed process.
     """
-    return _run([UV, "run", *argv], cwd=cwd, env=env, capture=capture)
+    argv = [UV, "run", *(["--no-sync"] if no_sync else []), *argv]
+    return _run(argv, cwd=cwd, env=env, capture=capture)

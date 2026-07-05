@@ -9,8 +9,10 @@ directories (headers/libraries you already have) copied into the project — no 
 
 ## Why zang
 
-- **Zero system compiler.** zig ships as the `ziglang` Python wheel and is pulled into every
-  generated project. There is nothing to install with `apt`/`brew` and no toolchain to configure.
+- **Zero system compiler.** zig ships as the `ziglang` Python wheel. By default one shared
+  `ziglang` install (via `uv tool install`) is reused by every zang project, so `zang new` never
+  has to reinstall its ~20,000 bundled toolchain files into a fresh venv. There is nothing to
+  install with `apt`/`brew` and no toolchain to configure.
 - **uv-managed projects.** Every project is a standard uv project: dependencies, the venv, and
   test/run commands all go through uv. Both `zang build` (dev loop) and plain `uv build` (wheels)
   compile through zig.
@@ -28,8 +30,10 @@ directories (headers/libraries you already have) copied into the project — no 
 - **Python >= 3.10**
 - **uv** (used to create and drive every generated project)
 
-You do **not** need to install zig yourself — it's provided by the `ziglang` wheel, declared in
-each generated project and pulled in by uv.
+You do **not** need to install zig yourself — it's provided by the `ziglang` wheel. By default
+`zang` installs it once via `uv tool install ziglang` and shares that install across every
+project; pass `--vendor-zig` to `zang new` to pin `ziglang` as that project's own dev dependency
+instead (installed into its own venv, exactly as older zang versions always did).
 
 ## Install
 
@@ -65,7 +69,7 @@ extension module.
 
 | Command | What it does | Key flags |
 |---------|--------------|-----------|
-| `zang new <name>` | Create a new project in `./<name>/`. | `--python 3.10`, `--no-git`, `--no-sync` |
+| `zang new <name>` | Create a new project in `./<name>/`. | `--python 3.10`, `--no-git`, `--no-sync`, `--vendor-zig` |
 | `zang build` | Cythonize and compile the extension(s) in place using zig. | `--release` (`-O3`), `--target <zig-triple>` |
 | `zang add <pkgs...>` | Add Python dependency(ies) (`uv add`). | `--dev` |
 | `zang remove <pkgs...>` | Remove Python dependency(ies) (`uv remove`). | `--dev` |
@@ -88,18 +92,21 @@ extension module.
    `[tool.zang].modules`, applying `include_dirs`/`library_dirs`/`libraries` resolved directly
    from `[[tool.zang.c-dependencies]]`.
 2. **`.c → .so`/`.pyd`** — the build runs under `uv run`, with the four distutils compiler hooks
-   pointed at the `ziglang` wheel:
+   pointed at `ziglang`:
 
    | Var | Value |
    |-----|-------|
-   | `CC` | `python -m ziglang cc` |
-   | `CXX` | `python -m ziglang c++` |
-   | `LDSHARED` | `python -m ziglang cc -shared` |
-   | `AR` | `python -m ziglang ar` |
+   | `CC` | `<python> -m ziglang cc` |
+   | `CXX` | `<python> -m ziglang c++` |
+   | `LDSHARED` | `<python> -m ziglang cc -shared` |
+   | `AR` | `<python> -m ziglang ar` |
 
-   `CFLAGS` is `-O2` by default, `-O3` with `--release`. `uv build` compiles through the same zig
-   toolchain via a PEP 517 backend shim (`_zang_build.py`) so plain `uv build` never touches a
-   system compiler either.
+   `<python>` is `python` (resolved inside the project's own venv) for a `--vendor-zig` project,
+   or an absolute path to the shared `uv tool install ziglang` env otherwise. `CFLAGS` is `-O2` by
+   default, `-O3` with `--release`. `uv build` always compiles through its own isolated
+   PEP 517 backend shim (`_zang_build.py`, which needs its own `ziglang` build-system dependency
+   regardless of the shared/vendored dev-loop choice) so plain `uv build` never touches a system
+   compiler either.
 3. **import** — the compiled extension lands next to its source as `<package>._core`, alongside a
    hand-authored `_core.pyi` stub, and is importable directly.
 

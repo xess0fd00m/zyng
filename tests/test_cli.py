@@ -34,9 +34,15 @@ ALL_COMMANDS = [
 
 
 @pytest.fixture
-def recorder(monkeypatch):
-    """Patch uvtool._run to capture calls without spawning processes."""
+def recorder(monkeypatch, tmp_path):
+    """Patch uvtool._run to capture calls without spawning processes.
+
+    ``uv tool dir`` (used to resolve the shared, non-vendored ``ziglang``
+    install) is faked to return a path under ``tmp_path`` so tests exercising
+    the default (shared) mode don't depend on a real uv install.
+    """
     calls: List[dict] = []
+    fake_tool_dir = tmp_path / "_uv_tool_dir"
 
     def fake_run(argv, cwd=None, env=None, check=True, capture=False):
         calls.append(
@@ -46,14 +52,19 @@ def recorder(monkeypatch):
                 "env": dict(env) if env is not None else None,
             }
         )
+        if list(argv[:3]) == ["uv", "tool", "dir"]:
+            return subprocess.CompletedProcess(argv, 0, stdout=str(fake_tool_dir), stderr="")
         return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
 
     monkeypatch.setattr(uvtool, "_run", fake_run)
     return calls
 
 
-def _make_project(tmp_path: Path) -> Path:
-    scaffold.render_project(tmp_path, name="demo", python="3.10")
+def _make_project(tmp_path: Path, vendor_zig: bool = True) -> Path:
+    # Vendored by default in tests -- gives a predictable "python -m ziglang
+    # ..." CC/CXX/AR without depending on the (faked) shared uv-tool install;
+    # the shared default is covered by its own tests below.
+    scaffold.render_project(tmp_path, name="demo", python="3.10", vendor_zig=vendor_zig)
     return tmp_path
 
 
@@ -196,7 +207,7 @@ def test_build_builds_setup_argv_with_zig_env(tmp_path, monkeypatch, recorder) -
     result = runner.invoke(app, ["build"])
     assert result.exit_code == 0, result.output
     last = recorder[-1]
-    assert last["argv"] == ["uv", "run", "python", "setup.py", "build_ext", "--inplace"]
+    assert last["argv"] == ["uv", "run", "--no-sync", "python", "setup.py", "build_ext", "--inplace"]
     env = last["env"]
     assert env is not None
     assert env["CC"] == "python -m ziglang cc"
@@ -257,7 +268,7 @@ def test_new_passes_zig_env_to_uv_sync(tmp_path, monkeypatch, recorder) -> None:
     assert sync_calls, "expected a `uv sync` call"
     assert "--no-install-project" in sync_calls[-1]["argv"]
     env = sync_calls[-1]["env"]
-    assert env is not None and env.get("CC") == "python -m ziglang cc", env
+    assert env is not None and env["CC"].endswith(" -m ziglang cc"), env
 
 
 def test_new_builds_extension_separately_for_visible_progress(
@@ -274,11 +285,54 @@ def test_new_builds_extension_separately_for_visible_progress(
     build_calls = [
         c
         for c in recorder
-        if c["argv"] == ["uv", "run", "python", "setup.py", "build_ext", "--inplace"]
+        if c["argv"] == ["uv", "run", "--no-sync", "python", "setup.py", "build_ext", "--inplace"]
     ]
     assert build_calls, "expected zang to build the extension itself, not via uv sync"
     env = build_calls[-1]["env"]
-    assert env is not None and env.get("CC") == "python -m ziglang cc", env
+    assert env is not None and env["CC"].endswith(" -m ziglang cc"), env
+
+
+def test_new_default_uses_shared_zig_not_vendored(tmp_path, monkeypatch, recorder) -> None:
+    """By default, `zang new` shares one zig install instead of vendoring it."""
+    monkeypatch.chdir(tmp_path)
+    result = runner.invoke(app, ["new", "demo", "--no-git"])
+    assert result.exit_code == 0, result.output
+
+    pyproject = (tmp_path / "demo" / "pyproject.toml").read_text(encoding="utf-8")
+    assert "vendor-zig = false" in pyproject
+    assert '"ziglang' not in pyproject.split("[dependency-groups]")[1]
+
+    # first use on this machine ensures the shared env exists
+    assert any(c["argv"][:3] == ["uv", "tool", "install"] for c in recorder)
+    build_calls = [
+        c
+        for c in recorder
+        if c["argv"] == ["uv", "run", "--no-sync", "python", "setup.py", "build_ext", "--inplace"]
+    ]
+    assert build_calls
+    cc = build_calls[-1]["env"]["CC"]
+    assert cc != "python -m ziglang cc"  # resolved to the shared env's own interpreter
+    assert cc.endswith(" -m ziglang cc")
+
+
+def test_new_vendor_zig_flag_pins_project_dependency(tmp_path, monkeypatch, recorder) -> None:
+    monkeypatch.chdir(tmp_path)
+    result = runner.invoke(app, ["new", "demo", "--no-git", "--vendor-zig"])
+    assert result.exit_code == 0, result.output
+
+    pyproject = (tmp_path / "demo" / "pyproject.toml").read_text(encoding="utf-8")
+    assert "vendor-zig = true" in pyproject
+    assert '"ziglang>=0.13"' in pyproject.split("[dependency-groups]")[1]
+
+    # vendored mode never needs the shared uv-tool install
+    assert not any(c["argv"][:3] == ["uv", "tool", "install"] for c in recorder)
+    build_calls = [
+        c
+        for c in recorder
+        if c["argv"] == ["uv", "run", "--no-sync", "python", "setup.py", "build_ext", "--inplace"]
+    ]
+    assert build_calls
+    assert build_calls[-1]["env"]["CC"] == "python -m ziglang cc"
 
 
 def test_new_no_sync_skips_venv_and_sync(tmp_path, monkeypatch, recorder) -> None:

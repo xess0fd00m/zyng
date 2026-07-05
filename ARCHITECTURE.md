@@ -11,7 +11,7 @@ The tool itself ships no compiled code.
 | `cli.py`      | Typer app + one function per command. Wiring only; delegates to the modules below. |
 | `project.py`  | Locate project root (walk up to a `pyproject.toml` with `[tool.zang]`); load/edit `[tool.zang]` via **tomlkit** (round-trip); `CDependency` schema. |
 | `scaffold.py` | Render `templates/*.j2` to disk; name -> package slug normalisation.            |
-| `builder.py`  | The zig compiler env contract (`zig_env`) + `build()` orchestration.            |
+| `builder.py`  | The zig compiler env contract (`zig_env`), shared-vs-vendored `ziglang` resolution (`ziglang_python`) + `build()` orchestration. |
 | `uvtool.py`   | Thin `uv ...` wrappers. **Single subprocess choke point** `_run(argv, cwd, env)`. |
 | `templates/`  | Real Jinja2 templates for generated projects (the developer-facing contract).  |
 
@@ -31,6 +31,10 @@ package = "myproj"          # import package name -> src/<package>/
 modules = ["_core"]         # Cython modules; <m> -> src/<package>/<m>.pyx
                             #   compiled to extension <package>.<m>
 
+vendor-zig = false          # true pins a per-project `ziglang` dev dependency
+                            #   (zang new --vendor-zig); false (default) uses
+                            #   the ziglang env shared across all zang projects
+
 [[tool.zang.c-dependencies]]   # added by `zang add-c`; zero or more entries
 name = "zlib"
 include = "include/zlib"       # project-root-relative, copied by add-c
@@ -44,6 +48,8 @@ libraries = ["z"]
 - The generated `setup.py` reads it with stdlib **tomllib** (read-only) and
   resolves each `c-dependencies` entry directly into `Extension(include_dirs=,
   library_dirs=, libraries=)` -- no environment-variable bridge.
+- `vendor-zig` is read once into `Project.vendor_zig` and drives
+  `builder.ziglang_python()` -- see below.
 
 ## Generated project layout
 
@@ -70,25 +76,58 @@ libraries = ["z"]
 Build-system requirements in the generated `pyproject.toml`:
 `["setuptools>=74.1", "cython>=3.1", "ziglang>=0.13"]`, backend `_zang_build`
 (local, `backend-path = ["."]`). Cython >= 3.1 is required for Python 3.14
-support.
+support. This `[build-system].requires` list always includes `ziglang`
+regardless of `vendor-zig`: it's what the isolated `uv build` PEP 517 env
+uses, a separate mechanism from the dev-loop `ziglang` resolved by
+`builder.ziglang_python()` below.
+
+## Shared vs. vendored `ziglang` (`builder.ziglang_python`)
+
+`ziglang`'s wheel bundles the whole zig toolchain (compiler, full stdlib
+sources, libc headers for every target) -- ~20,000 files. Installing that into
+a brand-new per-project venv on every `zang new`/`zang build` is slow
+regardless of uv's package cache (verified: cache-hot installs still cost
+~13s on Windows, dominated by NTFS/AV overhead per file, vs. ~0.6s for the
+same sync without `ziglang`) -- see issue #32.
+
+By default (`vendor-zig = false`), `zang` installs `ziglang` **once**, shared
+across every project, via `uv tool install` (idempotent -- a no-op after the
+first time). `builder.ziglang_python(vendor_zig)` resolves the python
+invocation used to build CC/CXX/AR:
+
+- **shared** (default): an absolute path to the shared tool env's
+  interpreter (`uv tool dir`/`ziglang/{Scripts,bin}/python`), installing it
+  first if missing. Backslashes are normalised to forward slashes before
+  embedding it in CC/CXX/AR (see below).
+- **vendored** (`zang new --vendor-zig`): bare `"python"`, resolved by `uv
+  run` inside the project's own venv, which then needs `ziglang` in its
+  `[dependency-groups].dev` (added by the template when `vendor-zig = true`).
 
 ## zig compiler env contract (`builder.zig_env`)
 
-`zig_env(target=None, release=False)` returns env overrides merged onto
-`os.environ` for the `setup.py build_ext` subprocess. It points distutils' four
-compiler hooks at the `ziglang` module:
+`zig_env(target=None, release=False, python="python")` returns env overrides
+merged onto `os.environ` for the `setup.py build_ext` subprocess. It points
+distutils' four compiler hooks at `ziglang`, invoked via `python` (see above):
 
 | Var        | Value                                                |
 |------------|------------------------------------------------------|
-| `CC`       | `python -m ziglang cc`                               |
-| `CXX`      | `python -m ziglang c++`                              |
-| `LDSHARED` | `python -m ziglang cc -shared`                       |
-| `AR`       | `python -m ziglang ar`                               |
+| `CC`       | `<python> -m ziglang cc`                             |
+| `CXX`      | `<python> -m ziglang c++`                             |
+| `LDSHARED` | `<python> -m ziglang cc -shared`                      |
+| `AR`       | `<python> -m ziglang ar`                              |
 | `CFLAGS`   | `-O3` when `release` else `-O2`                      |
 
-- `python` is **bare** (not the tool's `sys.executable`): the build runs under
-  `uv run`, where `python` is the project venv interpreter carrying the
-  `ziglang` dev dependency.
+- `compile_env(project, ...)` resolves `python` from `project.vendor_zig` via
+  `ziglang_python()` and is the only caller of `zig_env` that matters day to
+  day; `zig_env` itself just takes `python` as a plain string so it stays
+  testable without a `Project`.
+- **Windows path-backslash caveat:** distutils' `set_executables()` runs
+  CC/CXX/AR through `split_quoted()`, which follows Unix shell-escaping rules
+  and silently strips backslashes (`C:\Users\...\python.exe` ->
+  `C:UsersPython.exe`). Bare `"python"` (vendored) is unaffected, but the
+  shared env's absolute Windows path must have its backslashes replaced with
+  forward slashes before being embedded -- `ziglang_python()` does this, the
+  same fix `_zang_build.py.j2` applies to `sys.executable`.
 - **Cross-compilation:** when `target` is set, `-target <triple>` is appended to
   `CC`, `CXX`, and `LDSHARED`.
 - **macOS caveat:** distutils' default `LDSHARED` on macOS uses
@@ -97,14 +136,16 @@ compiler hooks at the `ziglang` module:
   dynamic_lookup` so extension symbols resolve lazily against the host
   interpreter (`sys.platform == "darwin"` branch).
 
-The same env is used for both build paths:
-- **Dev loop** (`zang build`): `cli.build` -> `builder.compile_env` (a thin
-  pass-through to `zig_env`) -> `uvtool.run(["python", "setup.py", "build_ext",
-  "--inplace"], env=...)`.
+The same four-variable contract is used for both build paths, resolved
+differently:
+- **Dev loop** (`zang build`): `cli.build` -> `builder.compile_env` (resolves
+  `python` via `ziglang_python(project.vendor_zig)`, then `zig_env`) ->
+  `uvtool.run(["python", "setup.py", "build_ext", "--inplace"], env=...)`.
 - **Wheels** (`uv build`): `_zang_build.py`, declared as the project's PEP 517
-  backend, sets the same four env vars before delegating every hook to
-  `setuptools.build_meta` -- so `uv build` compiles through zig with no
-  `zang`-specific command needed.
+  backend, sets the same four env vars itself (using its own isolated build
+  env's `sys.executable`, independent of shared-vs-vendored) before
+  delegating every hook to `setuptools.build_meta` -- so `uv build` compiles
+  through zig with no `zang`-specific command needed.
 
 ## C-dependency data-flow
 

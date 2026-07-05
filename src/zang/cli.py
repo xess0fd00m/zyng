@@ -60,10 +60,15 @@ def _load_project() -> Project:
 
 
 def _scaffold_and_setup(
-    root: Path, name: str, python: str, no_git: bool, no_sync: bool = False
+    root: Path,
+    name: str,
+    python: str,
+    no_git: bool,
+    no_sync: bool = False,
+    vendor_zig: bool = False,
 ) -> None:
     """Render the project, optionally create the venv, sync deps, and init git."""
-    scaffold.render_project(root, name=name, python=python)
+    scaffold.render_project(root, name=name, python=python, vendor_zig=vendor_zig)
     console.print(f"  scaffolded [bold]{name}[/] into [cyan]{root}[/]")
 
     if no_sync:
@@ -73,15 +78,17 @@ def _scaffold_and_setup(
         )
     else:
         uvtool.venv(root, python=python)
-        # Sync build/dev dependencies (cython, ziglang, ...) without also
-        # installing/building the scaffolded project itself: uv shows normal,
-        # visible per-package download progress for this step, whereas
-        # installing the project would route through uv's PEP 517 build path,
-        # which captures a custom backend's output and only surfaces it on
-        # failure -- hiding both the download progress and zig's compile
-        # behind one static spinner.
-        uvtool.sync(root, dev=True, no_install_project=True, env=builder.zig_env())
-        console.print("  installed build dependencies (cython, ziglang)")
+        # Sync build/dev dependencies (cython, ziglang if vendored, ...)
+        # without also installing/building the scaffolded project itself: uv
+        # shows normal, visible per-package download progress for this step,
+        # whereas installing the project would route through uv's PEP 517
+        # build path, which captures a custom backend's output and only
+        # surfaces it on failure -- hiding both the download progress and
+        # zig's compile behind one static spinner.
+        zig_env = builder.zig_env(python=builder.ziglang_python(vendor_zig))
+        uvtool.sync(root, dev=True, no_install_project=True, env=zig_env)
+        deps = "cython, ziglang" if vendor_zig else "cython"
+        console.print(f"  installed build dependencies ({deps})")
 
         # Compile the extension ourselves via a plain subprocess instead, so
         # zig's actual compile commands stream live rather than staying
@@ -118,6 +125,14 @@ def new(
         "--no-sync",
         help="Only render project files; skip 'uv venv'/'uv sync' (no immediate build).",
     ),
+    vendor_zig: bool = typer.Option(
+        False,
+        "--vendor-zig",
+        help=(
+            "Pin 'ziglang' as this project's own dev dependency instead of using "
+            "the zig install shared across all zang projects."
+        ),
+    ),
 ) -> None:
     """Create a new Cython project in a new directory ``./<name>/``."""
     root = Path.cwd() / name
@@ -129,7 +144,7 @@ def new(
         raise typer.Exit(1)
     root.mkdir(parents=True, exist_ok=True)
     try:
-        _scaffold_and_setup(root, name, python, no_git, no_sync)
+        _scaffold_and_setup(root, name, python, no_git, no_sync, vendor_zig)
     except Exception as exc:  # pragma: no cover - surfaced to the user
         err_console.print(f"[bold red]Error:[/] {escape(str(exc))}")
         raise typer.Exit(1)
@@ -437,16 +452,20 @@ def info() -> None:
 
     zig_version = "unknown"
     try:
-        proc = uvtool.run(
-            project.root, ["python", "-m", "ziglang", "version"], capture=True
-        )
+        if project.vendor_zig:
+            proc = uvtool.run(
+                project.root, ["python", "-m", "ziglang", "version"], capture=True
+            )
+        else:
+            python = builder.ziglang_python(project.vendor_zig)
+            proc = uvtool._run([python, "-m", "ziglang", "version"], capture=True)
         if getattr(proc, "stdout", None):
             zig_version = proc.stdout.strip()
     except Exception as exc:  # ziglang not installed / venv missing
         zig_version = f"unavailable ({escape(str(exc))})"
     console.print(f"\n[bold]zig:[/] {zig_version}")
 
-    env = builder.zig_env()
+    env = builder.compile_env(project)
     wiring = Table(title="compiler wiring", show_header=False, title_justify="left")
     wiring.add_column("var", style="bold cyan")
     wiring.add_column("value")

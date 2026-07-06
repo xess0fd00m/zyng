@@ -21,8 +21,9 @@ directories (headers/libraries you already have) copied into the project — no 
 - **Free cross-compilation.** Because the compiler is zig, retargeting to another OS/arch is a single
   flag — no extra toolchains.
 - **C/C++ deps, your way.** `zang add-c` vendors a C/C++ dependency into the project and registers
-  it in `pyproject.toml` — a local include/lib directory you already have, or a git repo cloned
-  and built with zig (`--git <url>`).
+  it in `pyproject.toml` — a local include/lib directory you already have, a package installed via
+  [Conan](https://conan.io) (`--conan <ref>`), or a git repo cloned and built with zig (`--git
+  <url>`).
 - **Typed extensions.** Every scaffolded module ships a hand-authored `.pyi` stub next to the
   compiled `.so`/`.pyd`, so IDEs and type checkers see real signatures.
 
@@ -74,7 +75,7 @@ extension module.
 | `zang build` | Cythonize and compile the extension(s) in place using zig. | `--release` (`-O3`), `--target <zig-triple>` |
 | `zang add <pkgs...>` | Add Python dependency(ies) (`uv add`). | `--dev` |
 | `zang remove <pkgs...>` | Remove Python dependency(ies) (`uv remove`). | `--dev` |
-| `zang add-c <name>` | Vendor a C/C++ dependency into the project: a local include (and optionally lib) dir, or a git repo built with zig. | `--include`, `--lib`, `--library`, `--git`, `--rev`, `--build`, `--force` |
+| `zang add-c <name>` | Vendor a C/C++ dependency into the project: a local include (and optionally lib) dir, a Conan package, or a git repo built with zig. | `--include`, `--lib`, `--library`, `--conan`, `--conan-option`, `--git`, `--rev`, `--build`, `--force` |
 | `zang remove-c <name>` | Remove a registered C/C++ dependency and its copied files. | `--keep-files` |
 | `zang run -- <cmd...>` | Run a command inside the project venv (`uv run`). | — |
 | `zang test [args...]` | Run the test suite (`uv run pytest`); extra args forwarded to pytest. | — |
@@ -148,7 +149,7 @@ The triple is appended as `-target <triple>` to the zig `CC`, `CXX`, and `LDSHAR
 ## C/C++ dependencies
 
 `zang add-c` vendors a C/C++ dependency into `include/<name>`/`lib/<name>` and registers it in
-`pyproject.toml`, from either of two sources:
+`pyproject.toml`, from any of three sources:
 
 **A local directory** you already have headers (and optionally a prebuilt library) in:
 
@@ -156,6 +157,19 @@ The triple is appended as `-target <triple>` to the zig `CC`, `CXX`, and `LDSHAR
 zang add-c zlib --include /path/to/zlib/include --lib /path/to/zlib/lib --library z
 zang build
 ```
+
+**A [Conan](https://conan.io) package**, resolved and installed by reference:
+
+```
+zang add-c fmt --conan fmt/10.2.1
+zang add-c zlib --conan zlib/1.3.1 --conan-option shared=False
+zang build
+```
+
+Conan's own `cpp_info` for the package supplies the linker library names automatically; pass
+`--library` to override them. Only the requested package's own headers/libraries are vendored — a
+package with transitive Conan dependencies needs each of those added with its own `add-c --conan`
+call.
 
 **A git repository**, cloned and built with zig as the compiler — no system gcc/clang/MSVC, same
 guarantee as the Cython extension itself:
@@ -172,8 +186,10 @@ the repo to already ship `include/`/`lib/` at its root (e.g. a header-only libra
 out a branch/tag/commit; omit it for the repo's default branch. Linux/macOS only for now — the
 `cmake` recipe's wrapper-script wiring needs a Windows equivalent (tracked separately).
 
-Header-only dependencies can omit `--lib` (local) or use `--build plain` with no `lib/` in the repo
-(git). Remove either kind with `zang remove-c <name>`.
+`--include`/`--lib`, `--conan`[`-option`], and `--git`[`--rev`/`--build`] are all mutually exclusive
+per dependency. Header-only dependencies can omit `--lib` (local), naturally have no `lib/` output
+(Conan), or use `--build plain` with no `lib/` in the repo (git). Remove any kind with `zang
+remove-c <name>`.
 
 ## Why a hand-authored `.pyi` stub
 

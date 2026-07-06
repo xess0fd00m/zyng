@@ -13,12 +13,17 @@ The tool itself ships no compiled code.
 | `scaffold.py` | Render `templates/*.j2` to disk; name -> package slug normalisation.            |
 | `builder.py`  | The zig compiler env contract (`zig_env`), shared-vs-vendored `ziglang` resolution (`ziglang_python`) + `build()` orchestration. |
 | `uvtool.py`   | Thin `uv ...` wrappers. **Single subprocess choke point** `_run(argv, cwd, env)`. |
+| `gitdep.py`   | `add-c --git` backend: clone a repo, build it with zig via generated CMake compiler-wrapper scripts (or skip the build for `--build plain`). Own subprocess choke point `_run(argv, cwd)`. |
 | `templates/`  | Real Jinja2 templates for generated projects (the developer-facing contract).  |
 
-Dependency direction: `cli` -> {`scaffold`, `project`, `builder`}; all shell-outs
-route through `uvtool._run`. `builder` depends on `project`; nothing depends on
-`cli`. There is intentionally no package-manager integration (no Conan, no git
-dependency building) -- C/C++ dependencies are plain local directories.
+Dependency direction: `cli` -> {`scaffold`, `project`, `builder`, `gitdep`}; all
+`uv` shell-outs route through `uvtool._run`, all `git`/`cmake` shell-outs
+through `gitdep._run`. `builder` depends on `project`; `gitdep` depends on
+`builder` (to resolve the same shared-vs-vendored `ziglang` as everything
+else); nothing depends on `cli`. C/C++ dependencies (`zang add-c`) come from a
+local directory (plain vendored files, no resolver) or from git (`--git
+<url>`, cloned and optionally built via the `gitdep` module); see
+"C-dependency data-flow" below.
 
 ## `[tool.zang]` schema
 
@@ -165,13 +170,45 @@ differently:
 zang add-c <name> --include DIR [--lib DIR] [--library LIB]...
     -> copies DIR(s) into include/<name>, lib/<name>
     -> project.update_c_dependencies() appends [[tool.zang.c-dependencies]]
+       (no `source` -- plain local directory)
+
+zang add-c <name> --git URL [--rev REV] [--build cmake|plain] [--library LIB]...
+    -> gitdep.fetch_and_build(project, url, rev, build, ...):
+         git clone URL, `git checkout REV` if given
+         --build cmake (default): generates zigcc/zigcxx/zigar wrapper scripts
+           (POSIX shell, `exec <ziglang_python invocation> -m ziglang <tool> "$@"`
+           -- CMAKE_<LANG>_COMPILER must be a single executable, hence the
+           wrapper), then `cmake -S -B -DCMAKE_C_COMPILER=... -DCMAKE_AR=...`,
+           `cmake --build`, `cmake --install` to a scratch prefix
+         --build plain: no build step, expects the checkout to already ship
+           include/ and lib/ at its root
+    -> copies resolved include/lib dir(s) into include/<name>, lib/<name>
+    -> project.update_c_dependencies() appends [[tool.zang.c-dependencies]]
+       with source = { kind = "git", url = ..., rev = ..., build = ... }
 
 .pyx ──cythonize (setup.py, include_dirs/library_dirs/libraries from
        [[tool.zang.c-dependencies]])──▶ .c ──zig cc (CC/LDSHARED env)──▶ .so/.pyd
 ```
 
-There is no external resolver step: `setup.py` reads the paths straight out of
-`pyproject.toml` at build time.
+There is no resolver step at *build* time either way: `setup.py` reads the
+vendored paths straight out of `pyproject.toml`, regardless of which backend
+populated `include/<name>`/`lib/<name>`. `source` only matters to `add-c`
+itself (and future re-fetch/lockfile tooling) -- once a dependency is vendored,
+git- and local-sourced entries look identical to the build.
+
+The git backend's zig wrapper scripts resolve the same shared-vs-vendored
+`ziglang` as the rest of zang via `builder.ziglang_python(project.vendor_zig)`:
+a vendored project's bare `"python"` only resolves inside `uv run` (it needs
+that project's own venv), so the wrapper wraps it in `uv run --project <root>
+--no-sync python -m ziglang <tool>`; the shared case already resolves to an
+absolute interpreter path, embedded directly.
+
+Linux/macOS only for now: Windows needs a `.bat`-equivalent wrapper (batch
+files can't `exec`, and CMake generator selection differs), tracked as
+follow-up rather than blocking this first pass. `--library` still has to be
+supplied (or defaults to `<name>`, same heuristic as the local-directory path)
+-- unlike Conan (#37), a raw CMake install doesn't report linker names, so
+there is no `cpp_info` to read them from.
 
 ## Stub (`.pyi`) generation
 

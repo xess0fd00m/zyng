@@ -20,8 +20,9 @@ directories (headers/libraries you already have) copied into the project — no 
   generated `pyproject.toml`.
 - **Free cross-compilation.** Because the compiler is zig, retargeting to another OS/arch is a single
   flag — no extra toolchains.
-- **Simple C/C++ deps.** `zang add-c` copies a local include/lib directory into the project and
-  registers it in `pyproject.toml` — no external dependency resolver.
+- **C/C++ deps, your way.** `zang add-c` vendors a C/C++ dependency into the project and registers
+  it in `pyproject.toml` — a local include/lib directory you already have, or a git repo cloned
+  and built with zig (`--git <url>`).
 - **Typed extensions.** Every scaffolded module ships a hand-authored `.pyi` stub next to the
   compiled `.so`/`.pyd`, so IDEs and type checkers see real signatures.
 
@@ -73,7 +74,7 @@ extension module.
 | `zang build` | Cythonize and compile the extension(s) in place using zig. | `--release` (`-O3`), `--target <zig-triple>` |
 | `zang add <pkgs...>` | Add Python dependency(ies) (`uv add`). | `--dev` |
 | `zang remove <pkgs...>` | Remove Python dependency(ies) (`uv remove`). | `--dev` |
-| `zang add-c <name>` | Copy a local C/C++ include (and optionally lib) dir into the project. | `--include`, `--lib`, `--library`, `--force` |
+| `zang add-c <name>` | Vendor a C/C++ dependency into the project: a local include (and optionally lib) dir, or a git repo built with zig. | `--include`, `--lib`, `--library`, `--git`, `--rev`, `--build`, `--force` |
 | `zang remove-c <name>` | Remove a registered C/C++ dependency and its copied files. | `--keep-files` |
 | `zang run -- <cmd...>` | Run a command inside the project venv (`uv run`). | — |
 | `zang test [args...]` | Run the test suite (`uv run pytest`); extra args forwarded to pytest. | — |
@@ -146,15 +147,33 @@ The triple is appended as `-target <triple>` to the zig `CC`, `CXX`, and `LDSHAR
 
 ## C/C++ dependencies
 
-`zang add-c` copies headers (and optionally a prebuilt library) you already have on disk into the
-project and registers them in `pyproject.toml`:
+`zang add-c` vendors a C/C++ dependency into `include/<name>`/`lib/<name>` and registers it in
+`pyproject.toml`, from either of two sources:
+
+**A local directory** you already have headers (and optionally a prebuilt library) in:
 
 ```
 zang add-c zlib --include /path/to/zlib/include --lib /path/to/zlib/lib --library z
 zang build
 ```
 
-Header-only dependencies can omit `--lib`. Remove one with `zang remove-c zlib`.
+**A git repository**, cloned and built with zig as the compiler — no system gcc/clang/MSVC, same
+guarantee as the Cython extension itself:
+
+```
+zang add-c mylib --git https://github.com/example/mylib --rev v1.2.3
+zang add-c headeronly --git https://github.com/example/headeronly --build plain
+zang build
+```
+
+`--build cmake` (the default) configures, builds, and installs the repo with CMake, pointed at zig
+via generated compiler wrapper scripts; `--build plain` skips the build step entirely and expects
+the repo to already ship `include/`/`lib/` at its root (e.g. a header-only library). `--rev` checks
+out a branch/tag/commit; omit it for the repo's default branch. Linux/macOS only for now — the
+`cmake` recipe's wrapper-script wiring needs a Windows equivalent (tracked separately).
+
+Header-only dependencies can omit `--lib` (local) or use `--build plain` with no `lib/` in the repo
+(git). Remove either kind with `zang remove-c <name>`.
 
 ## Why a hand-authored `.pyi` stub
 

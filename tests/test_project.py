@@ -9,6 +9,7 @@ import pytest
 from zang import scaffold
 from zang.project import (
     CDependency,
+    CDependencySource,
     Project,
     find_root,
     read_zang_table,
@@ -101,3 +102,73 @@ def test_update_c_dependencies_can_remove_entries(tmp_path: Path) -> None:
 def test_cdependency_to_dict_omits_empty_optionals() -> None:
     dep = CDependency(name="foo", include="include/foo")
     assert dep.to_dict() == {"name": "foo", "include": "include/foo"}
+
+
+def test_cdependency_source_defaults_to_none() -> None:
+    dep = CDependency(name="zlib", include="include/zlib")
+    assert dep.source is None
+    assert "source" not in dep.to_dict()
+
+
+def test_cdependency_source_rejects_unknown_kind() -> None:
+    with pytest.raises(ValueError):
+        CDependencySource(kind="bogus")
+
+
+def test_cdependency_source_conan_round_trip(tmp_path: Path) -> None:
+    _make_project(tmp_path)
+    pyproject = tmp_path / "pyproject.toml"
+    dep = CDependency(
+        name="fmt",
+        include="include/fmt",
+        lib="lib/fmt",
+        libraries=["fmt"],
+        source=CDependencySource(kind="conan", ref="fmt/10.2.1", options=["shared=False"]),
+    )
+    update_c_dependencies(pyproject, [dep])
+
+    project = Project.load(tmp_path)
+    fmt = project.find_c_dependency("fmt")
+    assert fmt is not None
+    assert fmt.source == CDependencySource(
+        kind="conan", ref="fmt/10.2.1", options=["shared=False"]
+    )
+
+
+def test_cdependency_source_git_round_trip(tmp_path: Path) -> None:
+    _make_project(tmp_path)
+    pyproject = tmp_path / "pyproject.toml"
+    dep = CDependency(
+        name="sqlite3",
+        include="include/sqlite3",
+        lib="lib/sqlite3",
+        libraries=["sqlite3"],
+        source=CDependencySource(
+            kind="git",
+            url="https://github.com/sqlite/sqlite",
+            rev="version-3.45.1",
+            build="configure",
+        ),
+    )
+    update_c_dependencies(pyproject, [dep])
+
+    project = Project.load(tmp_path)
+    sqlite3 = project.find_c_dependency("sqlite3")
+    assert sqlite3 is not None
+    assert sqlite3.source == CDependencySource(
+        kind="git",
+        url="https://github.com/sqlite/sqlite",
+        rev="version-3.45.1",
+        build="configure",
+    )
+
+
+def test_local_dependency_has_no_source_after_round_trip(tmp_path: Path) -> None:
+    _make_project(tmp_path)
+    pyproject = tmp_path / "pyproject.toml"
+    update_c_dependencies(pyproject, [CDependency(name="zlib", include="include/zlib")])
+
+    project = Project.load(tmp_path)
+    zlib = project.find_c_dependency("zlib")
+    assert zlib is not None
+    assert zlib.source is None

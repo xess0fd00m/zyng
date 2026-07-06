@@ -9,9 +9,13 @@ configuration plus the resolved filesystem layout.
     modules        : list[str]    Cython module names compiled into the package; each
                                    ``<m>`` maps to ``src/<package>/<m>.pyx`` and the
                                    extension ``<package>.<m>``.
-    c-dependencies : list[table]  Local C/C++ dependencies (see :class:`CDependency`),
-                                   copied into ``include/<name>`` / ``lib/<name>`` by
-                                   ``zang add-c``. An empty list means no C deps.
+    c-dependencies : list[table]  C/C++ dependencies (see :class:`CDependency`), vendored
+                                   into ``include/<name>`` / ``lib/<name>`` by
+                                   ``zang add-c``. An empty list means no C deps. Each
+                                   entry optionally carries a ``source`` table (see
+                                   :class:`CDependencySource`) recording where it came from
+                                   -- omitted means a plain local directory (``add-c``'s
+                                   original ``--include``/``--lib`` behavior).
     vendor-zig     : bool         Whether this project pins its own ``ziglang`` dev
                                    dependency (``zang new --vendor-zig``) instead of
                                    using the ``ziglang`` env shared across all zang
@@ -33,9 +37,71 @@ import tomlkit
 PYPROJECT_NAME = "pyproject.toml"
 
 
+_SOURCE_KINDS = ("conan", "git")
+
+
+@dataclass
+class CDependencySource:
+    """Where a :class:`CDependency` came from, and how to re-fetch it.
+
+    Absent on a :class:`CDependency` entirely means "local": a plain directory
+    vendored by ``zang add-c --include``/``--lib`` with nothing to re-fetch.
+    When present, ``kind`` discriminates which of the other fields apply:
+
+    Attributes:
+        kind: ``"conan"`` or ``"git"``.
+        ref: Conan package reference, e.g. ``"fmt/10.2.1"`` (``kind == "conan"``).
+        options: Conan package options, e.g. ``["shared=False"]`` (``kind == "conan"``).
+        url: Git remote URL (``kind == "git"``).
+        rev: Git ref/tag/commit to check out (``kind == "git"``).
+        build: Git build recipe, e.g. ``"cmake"`` or ``"plain"`` (``kind == "git"``).
+    """
+
+    kind: str
+    ref: Optional[str] = None
+    options: List[str] = field(default_factory=list)
+    url: Optional[str] = None
+    rev: Optional[str] = None
+    build: Optional[str] = None
+
+    def __post_init__(self) -> None:
+        if self.kind not in _SOURCE_KINDS:
+            raise ValueError(
+                f"unknown c-dependency source kind {self.kind!r}; expected one of "
+                f"{_SOURCE_KINDS} (a local directory dependency omits `source` entirely)"
+            )
+
+    @classmethod
+    def from_mapping(cls, data: Mapping[str, Any]) -> "CDependencySource":
+        """Build a :class:`CDependencySource` from a parsed TOML table."""
+        return cls(
+            kind=str(data["kind"]),
+            ref=str(data["ref"]) if data.get("ref") else None,
+            options=[str(opt) for opt in data.get("options", [])],
+            url=str(data["url"]) if data.get("url") else None,
+            rev=str(data["rev"]) if data.get("rev") else None,
+            build=str(data["build"]) if data.get("build") else None,
+        )
+
+    def to_dict(self) -> "dict[str, Any]":
+        """Serialize back to a plain dict, omitting empty optional fields."""
+        data: "dict[str, Any]" = {"kind": self.kind}
+        if self.ref:
+            data["ref"] = self.ref
+        if self.options:
+            data["options"] = list(self.options)
+        if self.url:
+            data["url"] = self.url
+        if self.rev:
+            data["rev"] = self.rev
+        if self.build:
+            data["build"] = self.build
+        return data
+
+
 @dataclass
 class CDependency:
-    """A local C/C++ dependency registered via ``zang add-c``.
+    """A C/C++ dependency registered via ``zang add-c``.
 
     Attributes:
         name: Dependency name; also the subdirectory name under ``include/``/``lib/``.
@@ -44,21 +110,26 @@ class CDependency:
         lib: Project-root-relative path to the copied library directory, or None for
             a header-only dependency.
         libraries: Linker library names (``-l<name>``) to pass to the extension.
+        source: Where this dependency was fetched from, or None for a plain local
+            directory (``add-c``'s original ``--include``/``--lib`` behavior).
     """
 
     name: str
     include: Optional[str] = None
     lib: Optional[str] = None
     libraries: List[str] = field(default_factory=list)
+    source: Optional[CDependencySource] = None
 
     @classmethod
     def from_mapping(cls, data: Mapping[str, Any]) -> "CDependency":
         """Build a :class:`CDependency` from a parsed TOML table."""
+        source = data.get("source")
         return cls(
             name=str(data["name"]),
             include=str(data["include"]) if data.get("include") else None,
             lib=str(data["lib"]) if data.get("lib") else None,
             libraries=[str(lib) for lib in data.get("libraries", [])],
+            source=CDependencySource.from_mapping(source) if source else None,
         )
 
     def to_dict(self) -> "dict[str, Any]":
@@ -70,6 +141,8 @@ class CDependency:
             data["lib"] = self.lib
         if self.libraries:
             data["libraries"] = list(self.libraries)
+        if self.source is not None:
+            data["source"] = self.source.to_dict()
         return data
 
 

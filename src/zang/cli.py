@@ -261,8 +261,9 @@ def add_c(
     git_build: str = typer.Option(
         "cmake",
         "--build",
-        help="Build recipe for --git: 'cmake' (configure/build/install with zig) or "
-        "'plain' (no build step -- repo already ships include/ and lib/ at its root).",
+        help="Build recipe for --git: 'cmake', 'configure' (Autotools; bootstraps via "
+        "autoreconf if needed), or 'plain' (no build step -- repo already ships "
+        "include/ and lib/ at its root).",
     ),
     force: bool = typer.Option(
         False,

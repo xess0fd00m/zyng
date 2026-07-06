@@ -180,15 +180,23 @@ guarantee as the Cython extension itself:
 
 ```
 zang add-c mylib --git https://github.com/example/mylib --rev v1.2.3
+zang add-c oldlib --git https://github.com/example/oldlib --build configure
 zang add-c headeronly --git https://github.com/example/headeronly --build plain
 zang build
 ```
 
 `--build cmake` (the default) configures, builds, and installs the repo with CMake, pointed at zig
-via generated compiler wrapper scripts; `--build plain` skips the build step entirely and expects
-the repo to already ship `include/`/`lib/` at its root (e.g. a header-only library). `--rev` checks
-out a branch/tag/commit; omit it for the repo's default branch. Linux/macOS only for now — the
-`cmake` recipe's wrapper-script wiring needs a Windows equivalent (tracked separately).
+via generated compiler wrapper scripts; if there's no `CMakeLists.txt`, this fails fast with a
+message suggesting `--build configure`/`--build plain` rather than a raw CMake error. `--build
+configure` does the same for GNU Autotools projects — it runs `./configure` (bootstrapping it
+first via `autoreconf -fi` if the repo only ships `configure.ac`/`configure.in`, which needs
+`autoreconf` on PATH), then `make`, then `make install`; a project whose own `configure.ac` needs
+further tooling (e.g. the legacy `intltool`) will still fail, with autoreconf's own error naming
+what's missing — that's a constraint of the project being built, not something this recipe papers
+over. `--build plain` skips the build step entirely and expects the repo to already ship
+`include/`/`lib/` at its root (e.g. a header-only library). `--rev` checks out a branch/tag/commit;
+omit it for the repo's default branch. Linux/macOS only for now — the `cmake`/`configure` recipes'
+wrapper-script wiring needs a Windows equivalent (tracked separately).
 
 `--include`/`--lib`, `--conan`[`-option`], and `--git`[`--rev`/`--build`] are all mutually exclusive
 per dependency. Header-only dependencies can omit `--lib` (local), naturally have no `lib/` output

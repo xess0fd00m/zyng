@@ -13,12 +13,16 @@ The tool itself ships no compiled code.
 | `scaffold.py` | Render `templates/*.j2` to disk; name -> package slug normalisation.            |
 | `builder.py`  | The zig compiler env contract (`zig_env`), shared-vs-vendored `ziglang` resolution (`ziglang_python`) + `build()` orchestration. |
 | `uvtool.py`   | Thin `uv ...` wrappers. **Single subprocess choke point** `_run(argv, cwd, env)`. |
+| `stubgen.py`  | `add-c`'s automatic (and standalone `zang gen-stubs`) `.pxd` generation from vendored C headers, via the external `autopxd2` CLI. Own subprocess choke point `_run(argv)`. |
 | `templates/`  | Real Jinja2 templates for generated projects (the developer-facing contract).  |
 
-Dependency direction: `cli` -> {`scaffold`, `project`, `builder`}; all shell-outs
-route through `uvtool._run`. `builder` depends on `project`; nothing depends on
+Dependency direction: `cli` -> {`scaffold`, `project`, `builder`, `stubgen`};
+all `uv` shell-outs route through `uvtool._run`, all `autopxd` shell-outs
+through `stubgen._run`. `builder` depends on `project`; nothing depends on
 `cli`. There is intentionally no package-manager integration (no Conan, no git
-dependency building) -- C/C++ dependencies are plain local directories.
+dependency building) -- C/C++ dependencies are plain local directories, only
+`.pxd` *generation* from their headers is automated (see "Header stub
+generation" below).
 
 ## `[tool.zang]` schema
 
@@ -165,13 +169,59 @@ differently:
 zang add-c <name> --include DIR [--lib DIR] [--library LIB]...
     -> copies DIR(s) into include/<name>, lib/<name>
     -> project.update_c_dependencies() appends [[tool.zang.c-dependencies]]
+    -> stubgen.generate(): generates include/<name>/<name>.pxd (warns, does
+       not fail add-c, if autopxd2 isn't installed -- see below)
 
-.pyx ──cythonize (setup.py, include_dirs/library_dirs/libraries from
-       [[tool.zang.c-dependencies]])──▶ .c ──zig cc (CC/LDSHARED env)──▶ .so/.pyd
+.pyx ──cythonize (setup.py, include_dirs/library_dirs/libraries + include_path
+       from [[tool.zang.c-dependencies]])──▶ .c ──zig cc (CC/LDSHARED env)──▶ .so/.pyd
 ```
 
 There is no external resolver step: `setup.py` reads the paths straight out of
 `pyproject.toml` at build time.
+
+## Header stub generation (`stubgen.py`, `zang gen-stubs`)
+
+`add-c` (and standalone `zang gen-stubs <name> [--header FILE]`, for
+regenerating after a header changes) generates `include/<name>/<name>.pxd`
+from a dependency's vendored headers via the external `autopxd2` CLI
+(`uv tool install autopxd2` -- not a hard zang dependency, same external-tool
+convention as `conan`/`git`/`cmake` for the other `add-c` backends), so a
+project's own `.pyx` can `cimport <name>` immediately.
+
+Three things worth recording about how this landed, each verified rather than
+assumed:
+
+- **Output location needed a build-system fix.** `<name>.pxd` lives inside
+  `include/<name>/`, alongside the vendored headers, rather than under
+  `src/<package>/`. That directory is already an `Extension.include_dirs`
+  entry for this dependency -- but `include_dirs` only reaches the *C
+  compiler's* `-I` flags, not Cython's separate `cimport`/`.pxd` search path
+  (confirmed empirically: a `cimport` failed with `'<name>.pxd' not found`
+  until `setup.py.j2`'s `cythonize()` call was given `include_path=
+  include_dirs` explicitly -- it previously called `cythonize(extensions,
+  language_level="3")` with no `include_path` at all). With that fix, no
+  further wiring is needed: the same list already assembled for
+  `include_dirs` doubles as the cimport search path.
+- **No `.pyi` is generated**, despite the tracking issue asking for "both
+  `.pxd` and `.pyi`" -- a `cdef extern from` declaration in a `.pxd` isn't
+  Python-callable at all without a hand-written `def`/`cpdef` wrapper `.pyx`,
+  whose API surface zang has no way to predict. A `.pyi` for the raw header
+  would describe a Python API that doesn't exist. The hand-authored `.pyi`
+  convention below is unaffected -- it still applies to whatever wrapper
+  module you write on top of the generated `.pxd`.
+- **No new `[tool.zang]` bookkeeping for "has generated stubs".** Because the
+  `.pxd` lives inside `include/<name>/`, `zang remove-c`'s existing
+  `rmtree(include/<name>)` already cleans it up; tracking it separately would
+  be redundant.
+
+`autopxd2` prefers a libclang backend for accurate types; without `libclang`
+installed it falls back to a legacy `pycparser` backend, whose warning
+(`stubgen._run` deliberately does not capture/suppress `autopxd`'s stderr) can
+matter: verified against a real `/usr/include/zlib.h`, the pycparser fallback
+collapses fixed-width and `size_t` typedefs pulled in transitively from
+`<stdint.h>` to plain `ctypedef int` -- correct for a dependency's own
+straightforward declarations, but a real fidelity gap for anything relying on
+one of those affected types directly.
 
 ## Stub (`.pyi`) generation
 

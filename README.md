@@ -22,6 +22,9 @@ directories (headers/libraries you already have) copied into the project — no 
   flag — no extra toolchains.
 - **Simple C/C++ deps.** `zang add-c` copies a local include/lib directory into the project and
   registers it in `pyproject.toml` — no external dependency resolver.
+- **Instant `cimport`.** `zang add-c` auto-generates a Cython `.pxd` from the vendored headers
+  (via [autopxd2](https://pypi.org/project/autopxd2/)), so a new C dependency is `cimport`-able
+  from a `.pyx` immediately — no hand-transcribing declarations to get started.
 - **Typed extensions.** Every scaffolded module ships a hand-authored `.pyi` stub next to the
   compiled `.so`/`.pyd`, so IDEs and type checkers see real signatures.
 
@@ -73,8 +76,9 @@ extension module.
 | `zang build` | Cythonize and compile the extension(s) in place using zig. | `--release` (`-O3`), `--target <zig-triple>` |
 | `zang add <pkgs...>` | Add Python dependency(ies) (`uv add`). | `--dev` |
 | `zang remove <pkgs...>` | Remove Python dependency(ies) (`uv remove`). | `--dev` |
-| `zang add-c <name>` | Copy a local C/C++ include (and optionally lib) dir into the project. | `--include`, `--lib`, `--library`, `--force` |
-| `zang remove-c <name>` | Remove a registered C/C++ dependency and its copied files. | `--keep-files` |
+| `zang add-c <name>` | Copy a local C/C++ include (and optionally lib) dir into the project; also generates a `.pxd`. | `--include`, `--lib`, `--library`, `--force` |
+| `zang remove-c <name>` | Remove a registered C/C++ dependency and its copied files (including any generated `.pxd`). | `--keep-files` |
+| `zang gen-stubs <name>` | (Re)generate a Cython `.pxd` for a registered C dependency's headers. | `--header` |
 | `zang run -- <cmd...>` | Run a command inside the project venv (`uv run`). | — |
 | `zang test [args...]` | Run the test suite (`uv run pytest`); extra args forwarded to pytest. | — |
 | `zang clean` | Remove build artefacts (`build/`, generated `*.c`, `*.so`/`*.pyd`). Never touches `include/`/`lib/`. | — |
@@ -155,6 +159,35 @@ zang build
 ```
 
 Header-only dependencies can omit `--lib`. Remove one with `zang remove-c zlib`.
+
+`add-c` also generates `include/zlib/zlib.pxd` from the vendored headers (via
+[autopxd2](https://pypi.org/project/autopxd2/) — install it with `uv tool install autopxd2`), so
+you can `cimport zlib` from a `.pyx` right away instead of hand-transcribing declarations:
+
+```cython
+cimport zlib
+
+def compress_bound(size_t n):
+    return zlib.compressBound(n)
+```
+
+Stub generation is a convenience, not a requirement — if autopxd2 isn't installed, `add-c` still
+succeeds and prints a warning; run `zang gen-stubs <name>` once it's available, or after editing a
+vendored header, to (re)generate it. Pass `--header <file>` if a dependency ships more than one
+top-level header and `<name>.h` isn't the right one to parse.
+
+Only a `.pxd` is generated, not a `.pyi` — a `cdef extern from` declaration isn't callable from
+plain Python at all without a hand-written `def`/`cpdef` wrapper in your own `.pyx`, so a `.pyi`
+for the raw header would describe an API that doesn't exist at the Python layer. Write your own
+wrapper module and hand-authored `.pyi` for it, same as the rest of zang's typed-extension story
+below.
+
+autopxd2 prefers its libclang backend for accurate types; without `libclang` installed it falls
+back to a legacy `pycparser` backend whose warning is intentionally not suppressed — for headers
+that pull in complex system headers (`<stdint.h>` and friends), that fallback can collapse
+fixed-width/`size_t` typedefs to plain `ctypedef int`, which is fine for a dependency's own
+straightforward declarations but worth double-checking before relying on one of those affected
+types directly.
 
 ## Why a hand-authored `.pyi` stub
 

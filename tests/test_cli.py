@@ -13,7 +13,7 @@ from typing import List
 import pytest
 from typer.testing import CliRunner
 
-from zang import scaffold, uvtool
+from zang import scaffold, stubgen, uvtool
 from zang.cli import app
 from zang.project import Project
 
@@ -26,11 +26,26 @@ ALL_COMMANDS = [
     "remove",
     "add-c",
     "remove-c",
+    "gen-stubs",
     "run",
     "test",
     "clean",
     "info",
 ]
+
+
+@pytest.fixture(autouse=True)
+def _no_real_autopxd(monkeypatch):
+    """Prevent add-c's automatic post-install stub generation from shelling out for real.
+
+    Every add-c test that doesn't care about stub generation specifically
+    would otherwise depend on whether autopxd2 happens to be installed
+    wherever tests run. Tests that exercise stubgen.generate's real behavior
+    override this with their own monkeypatch.
+    """
+    monkeypatch.setattr(
+        stubgen, "generate", lambda include_dir, name, header=None: include_dir / f"{name}.pxd"
+    )
 
 
 @pytest.fixture
@@ -102,6 +117,7 @@ def test_each_subcommand_help_works(cmd: str) -> None:
         ["remove", "rich"],
         ["add-c", "zlib", "--include", "."],
         ["remove-c", "zlib"],
+        ["gen-stubs", "zlib"],
         ["run", "python", "-c", "print(1)"],
         ["test"],
         ["clean"],
@@ -501,6 +517,108 @@ def test_add_c_reverts_copied_files_on_pyproject_failure(tmp_path, monkeypatch) 
     assert not (tmp_path / "include/zlib").exists()
 
 
+# --- gen-stubs / add-c's automatic stub generation --------------------------
+
+
+def test_add_c_triggers_stub_generation(tmp_path, monkeypatch) -> None:
+    _make_project(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    src_include, _ = _fake_c_dep(tmp_path, name="zlib", with_lib=False)
+
+    calls = []
+
+    def fake_generate(include_dir, name, header=None):
+        calls.append((include_dir, name, header))
+        return include_dir / f"{name}.pxd"
+
+    monkeypatch.setattr(stubgen, "generate", fake_generate)
+
+    result = runner.invoke(app, ["add-c", "zlib", "--include", str(src_include)])
+    assert result.exit_code == 0, result.output
+    assert calls == [(tmp_path / "include/zlib", "zlib", None)]
+    assert "generated" in result.output.lower()
+
+
+def test_add_c_stub_generation_failure_is_a_warning_not_fatal(tmp_path, monkeypatch) -> None:
+    _make_project(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    src_include, _ = _fake_c_dep(tmp_path, name="zlib", with_lib=False)
+
+    def boom(include_dir, name, header=None):
+        raise RuntimeError("autopxd2 not found on PATH")
+
+    monkeypatch.setattr(stubgen, "generate", boom)
+
+    result = runner.invoke(app, ["add-c", "zlib", "--include", str(src_include)])
+    assert result.exit_code == 0, result.output  # add-c itself still succeeds
+    combined = result.output + (result.stderr if _has_stderr(result) else "")
+    assert "warning" in combined.lower()
+    assert Project.load(tmp_path).find_c_dependency("zlib") is not None
+
+
+def test_gen_stubs_generates_and_reports(tmp_path, monkeypatch) -> None:
+    _make_project(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    src_include, _ = _fake_c_dep(tmp_path, name="zlib", with_lib=False)
+    runner.invoke(app, ["add-c", "zlib", "--include", str(src_include)])
+
+    calls = []
+
+    def fake_generate(include_dir, name, header=None):
+        calls.append((include_dir, name, header))
+        output = include_dir / f"{name}.pxd"
+        output.write_text("cdef extern from \"zlib.h\":\n    pass\n")
+        return output
+
+    monkeypatch.setattr(stubgen, "generate", fake_generate)
+
+    result = runner.invoke(app, ["gen-stubs", "zlib"])
+    assert result.exit_code == 0, result.output
+    assert calls == [(tmp_path / "include/zlib", "zlib", None)]
+    assert (tmp_path / "include/zlib/zlib.pxd").is_file()
+
+
+def test_gen_stubs_passes_explicit_header(tmp_path, monkeypatch) -> None:
+    _make_project(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    src_include, _ = _fake_c_dep(tmp_path, name="zlib", with_lib=False)
+    runner.invoke(app, ["add-c", "zlib", "--include", str(src_include)])
+
+    calls = []
+    monkeypatch.setattr(
+        stubgen,
+        "generate",
+        lambda include_dir, name, header=None: calls.append((include_dir, name, header))
+        or include_dir / f"{name}.pxd",
+    )
+
+    result = runner.invoke(app, ["gen-stubs", "zlib", "--header", "zlib.h"])
+    assert result.exit_code == 0, result.output
+    assert calls == [(tmp_path / "include/zlib", "zlib", tmp_path / "include/zlib/zlib.h")]
+
+
+def test_gen_stubs_unknown_dependency_errors(tmp_path, monkeypatch) -> None:
+    _make_project(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    result = runner.invoke(app, ["gen-stubs", "nonexistent"])
+    assert result.exit_code != 0
+
+
+def test_gen_stubs_reports_failure(tmp_path, monkeypatch) -> None:
+    _make_project(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    src_include, _ = _fake_c_dep(tmp_path, name="zlib", with_lib=False)
+    runner.invoke(app, ["add-c", "zlib", "--include", str(src_include)])
+
+    def boom(include_dir, name, header=None):
+        raise RuntimeError("ambiguous headers")
+
+    monkeypatch.setattr(stubgen, "generate", boom)
+
+    result = runner.invoke(app, ["gen-stubs", "zlib"])
+    assert result.exit_code != 0
+
+
 def test_remove_c_removes_dependency_and_files(tmp_path, monkeypatch) -> None:
     _make_project(tmp_path)
     monkeypatch.chdir(tmp_path)
@@ -515,6 +633,28 @@ def test_remove_c_removes_dependency_and_files(tmp_path, monkeypatch) -> None:
     assert Project.load(tmp_path).find_c_dependency("zlib") is None
     assert not (tmp_path / "include/zlib").exists()
     assert not (tmp_path / "lib/zlib").exists()
+
+
+def test_remove_c_also_removes_generated_stub(tmp_path, monkeypatch) -> None:
+    # A generated .pxd lives inside include/<name>/, so remove-c's existing
+    # `rmtree(include/<name>)` cleans it up automatically -- no separate
+    # bookkeeping needed for "has generated stubs".
+    _make_project(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    src_include, _ = _fake_c_dep(tmp_path, name="zlib", with_lib=False)
+
+    def fake_generate(include_dir, name, header=None):
+        output = include_dir / f"{name}.pxd"
+        output.write_text("cdef extern from \"zlib.h\":\n    pass\n")
+        return output
+
+    monkeypatch.setattr(stubgen, "generate", fake_generate)
+    runner.invoke(app, ["add-c", "zlib", "--include", str(src_include)])
+    assert (tmp_path / "include/zlib/zlib.pxd").is_file()
+
+    result = runner.invoke(app, ["remove-c", "zlib"])
+    assert result.exit_code == 0, result.output
+    assert not (tmp_path / "include/zlib").exists()
 
 
 def test_remove_c_keep_files(tmp_path, monkeypatch) -> None:

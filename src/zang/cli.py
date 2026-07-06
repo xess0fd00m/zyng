@@ -7,6 +7,7 @@ Command map (CLI name -> function):
     remove     -> remove       remove a Python dependency (uv remove)
     add-c      -> add_c        add a local C/C++ include/lib dependency
     remove-c   -> remove_c     remove a local C/C++ dependency
+    gen-stubs  -> gen_stubs    generate a Cython .pxd from a C dependency's headers
     run        -> run          run a command inside the project venv (uv run)
     test       -> test         run the project test suite (pytest)
     clean      -> clean        remove build artefacts
@@ -26,7 +27,7 @@ from rich.console import Console
 from rich.markup import escape
 from rich.table import Table
 
-from zang import builder, scaffold, uvtool
+from zang import builder, scaffold, stubgen, uvtool
 from zang.project import CDependency, Project, update_c_dependencies
 
 app = typer.Typer(
@@ -309,7 +310,50 @@ def add_c(
         detail += f", lib={dep.lib}"
     detail += f", libraries={','.join(libraries)}"
     console.print(f"[bold green]Added[/] C dependency [bold]{name}[/] ({detail}).")
+
+    # Stub generation is a convenience, not core to registering the
+    # dependency (which already succeeded above) -- a missing/failing
+    # autopxd2 shouldn't undo that, so this is a warning, not an Exit(1).
+    try:
+        stub = stubgen.generate(dest_include, name)
+        console.print(f"  generated [cyan]{stub.relative_to(project.root)}[/] ('cimport {name}' from a .pyx)")
+    except RuntimeError as exc:
+        err_console.print(
+            f"[yellow]warning:[/] could not generate stubs for '{name}': {escape(str(exc))}. "
+            f"Run 'zang gen-stubs {name}' manually once available."
+        )
+
     console.print("Run [cyan]zang build[/] to pick it up.")
+
+
+@app.command("gen-stubs")
+def gen_stubs(
+    name: str = typer.Argument(..., help="Name of a registered C dependency to generate a .pxd for."),
+    header: Optional[str] = typer.Option(
+        None,
+        "--header",
+        help="Header filename (relative to include/<name>) to parse; defaults to <name>.h, "
+        "or the sole top-level .h file if unambiguous.",
+    ),
+) -> None:
+    """Generate (or regenerate) a Cython .pxd for a registered C dependency's headers."""
+    project = _load_project()
+    dep = project.find_c_dependency(name)
+    if dep is None or dep.include is None:
+        err_console.print(
+            f"[bold red]Error:[/] no C dependency named [cyan]{name}[/] with an include directory."
+        )
+        raise typer.Exit(1)
+
+    include_dir = project.root / dep.include
+    header_path = (include_dir / header) if header is not None else None
+    try:
+        output = stubgen.generate(include_dir, name, header_path)
+    except RuntimeError as exc:
+        err_console.print(f"[bold red]Error generating stubs:[/] {escape(str(exc))}")
+        raise typer.Exit(1)
+
+    console.print(f"[bold green]Generated[/] {output.relative_to(project.root)}")
 
 
 @app.command("remove-c")

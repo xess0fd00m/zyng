@@ -40,8 +40,20 @@ name = "zlib"
 include = "include/zlib"       # project-root-relative, copied by add-c
 lib = "lib/zlib"               # optional -- omit for header-only deps
 libraries = ["z"]
+# source omitted => plain local directory, add-c's original --include/--lib behavior
+
+[[tool.zang.c-dependencies]]    # a dependency fetched by a package-manager backend
+name = "fmt"
+include = "include/fmt"
+lib = "lib/fmt"
+libraries = ["fmt"]
+source = { kind = "conan", ref = "fmt/10.2.1", options = ["shared=False"] }
 ```
 
+- `source` is optional and, when present, discriminated by `kind` (`"conan"` or
+  `"git"`; see `CDependencySource` in `project.py`). It records where a dependency
+  was fetched from so it can be re-fetched or removed correctly -- it does not
+  change how `include`/`lib`/`libraries` are consumed at build time.
 - The tool reads/writes this table with **tomlkit** (preserves formatting);
   `c-dependencies` is rewritten wholesale as a TOML array-of-tables by
   `project.update_c_dependencies()`.

@@ -13,16 +13,23 @@ The tool itself ships no compiled code.
 | `scaffold.py` | Render `templates/*.j2` to disk; name -> package slug normalisation.            |
 | `builder.py`  | The zig compiler env contract (`zig_env`), shared-vs-vendored `ziglang` resolution (`ziglang_python`) + `build()` orchestration. |
 | `uvtool.py`   | Thin `uv ...` wrappers. **Single subprocess choke point** `_run(argv, cwd, env)`. |
+| `conan.py`    | Thin `conan ...` wrapper for the `--conan` backend of `add-c`. Own subprocess choke point `_run(argv, cwd)`, resolving a package's include/lib dirs and linker library names from `conan install --format=json`'s graph output. |
+| `gitdep.py`   | `add-c --git` backend: clone a repo, build it with zig via generated CMake compiler-wrapper scripts (or skip the build for `--build plain`). Own subprocess choke point `_run(argv, cwd)`. |
 | `stubgen.py`  | `add-c`'s automatic (and standalone `zang gen-stubs`) `.pxd` generation from vendored C headers, via the external `autopxd2` CLI. Own subprocess choke point `_run(argv)`. |
 | `templates/`  | Real Jinja2 templates for generated projects (the developer-facing contract).  |
 
-Dependency direction: `cli` -> {`scaffold`, `project`, `builder`, `stubgen`};
-all `uv` shell-outs route through `uvtool._run`, all `autopxd` shell-outs
-through `stubgen._run`. `builder` depends on `project`; nothing depends on
-`cli`. There is intentionally no package-manager integration (no Conan, no git
-dependency building) -- C/C++ dependencies are plain local directories, only
-`.pxd` *generation* from their headers is automated (see "Header stub
-generation" below).
+Dependency direction: `cli` -> {`scaffold`, `project`, `builder`, `conan`,
+`gitdep`, `stubgen`}; all `uv` shell-outs route through `uvtool._run`, all
+`conan` shell-outs through `conan._run`, all `git`/`cmake` shell-outs through
+`gitdep._run`, all `autopxd` shell-outs through `stubgen._run`. `builder`
+depends on `project`; `gitdep` depends on `builder` (to resolve the same
+shared-vs-vendored `ziglang` as everything else); nothing depends on `cli`.
+C/C++ dependencies (`zang add-c`) come from a local directory (plain vendored
+files, no resolver), from Conan (`--conan <ref>`, resolved and installed via
+the `conan` CLI), or from git (`--git <url>`, cloned and optionally built via
+the `gitdep` module); see "C-dependency data-flow" below. `.pxd` *generation*
+from a dependency's headers is automated regardless of which of the three
+backends vendored it (see "Header stub generation" below).
 
 ## `[tool.zang]` schema
 
@@ -169,15 +176,63 @@ differently:
 zang add-c <name> --include DIR [--lib DIR] [--library LIB]...
     -> copies DIR(s) into include/<name>, lib/<name>
     -> project.update_c_dependencies() appends [[tool.zang.c-dependencies]]
+       (no `source` -- plain local directory)
+
+zang add-c <name> --conan <ref> [--conan-option OPT]... [--library LIB]...
+    -> conan.install(ref, options, tmp_deploy_dir): `conan install --requires=<ref>
+       --deployer=full_deploy --format=json`, resolves include/lib dirs + linker
+       library names straight from the reported package's cpp_info (paths are
+       already rewritten by full_deploy to point at the deployed copy)
+    -> copies resolved include/lib dir(s) into include/<name>, lib/<name>
+    -> project.update_c_dependencies() appends [[tool.zang.c-dependencies]]
+       with source = { kind = "conan", ref = ..., options = [...] }
+
+zang add-c <name> --git URL [--rev REV] [--build cmake|plain] [--library LIB]...
+    -> gitdep.fetch_and_build(project, url, rev, build, ...):
+         git clone URL, `git checkout REV` if given
+         --build cmake (default): generates zigcc/zigcxx/zigar wrapper scripts
+           (POSIX shell, `exec <ziglang_python invocation> -m ziglang <tool> "$@"`
+           -- CMAKE_<LANG>_COMPILER must be a single executable, hence the
+           wrapper), then `cmake -S -B -DCMAKE_C_COMPILER=... -DCMAKE_AR=...`,
+           `cmake --build`, `cmake --install` to a scratch prefix
+         --build plain: no build step, expects the checkout to already ship
+           include/ and lib/ at its root
+    -> copies resolved include/lib dir(s) into include/<name>, lib/<name>
+    -> project.update_c_dependencies() appends [[tool.zang.c-dependencies]]
+       with source = { kind = "git", url = ..., rev = ..., build = ... }
+
+All three backends then:
     -> stubgen.generate(): generates include/<name>/<name>.pxd (warns, does
-       not fail add-c, if autopxd2 isn't installed -- see below)
+       not fail add-c, if autopxd2 isn't installed -- see "Header stub
+       generation" below)
 
 .pyx ──cythonize (setup.py, include_dirs/library_dirs/libraries + include_path
        from [[tool.zang.c-dependencies]])──▶ .c ──zig cc (CC/LDSHARED env)──▶ .so/.pyd
 ```
 
-There is no external resolver step: `setup.py` reads the paths straight out of
-`pyproject.toml` at build time.
+There is no resolver step at *build* time either way: `setup.py` reads the
+vendored paths straight out of `pyproject.toml`, regardless of which backend
+populated `include/<name>`/`lib/<name>`. `source` only matters to `add-c`
+itself (and future re-fetch/lockfile tooling) -- once a dependency is vendored,
+Conan-, git-, and local-sourced entries look identical to the build.
+
+Only the requested package's own `cpp_info` is resolved for the Conan backend
+-- a package with transitive Conan dependencies needs each of those vendored
+with their own `add-c --conan` call; see `conan.install`'s docstring.
+
+The git backend's zig wrapper scripts resolve the same shared-vs-vendored
+`ziglang` as the rest of zang via `builder.ziglang_python(project.vendor_zig)`:
+a vendored project's bare `"python"` only resolves inside `uv run` (it needs
+that project's own venv), so the wrapper wraps it in `uv run --project <root>
+--no-sync python -m ziglang <tool>`; the shared case already resolves to an
+absolute interpreter path, embedded directly.
+
+Linux/macOS only for now: Windows needs a `.bat`-equivalent wrapper (batch
+files can't `exec`, and CMake generator selection differs), tracked as
+follow-up rather than blocking this first pass. `--library` still has to be
+supplied (or defaults to `<name>`, same heuristic as the local-directory path)
+for the git backend -- unlike Conan, a raw CMake install doesn't report linker
+names, so there is no `cpp_info` to read them from.
 
 ## Header stub generation (`stubgen.py`, `zang gen-stubs`)
 

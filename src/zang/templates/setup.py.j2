@@ -139,7 +139,12 @@ extensions = [
 if any(needs_cythonize for _src, needs_cythonize in _sources):
     from Cython.Build import cythonize
 
-    ext_modules = cythonize(extensions, language_level="3")
+    # include_dirs on the Extension only reaches the C compiler's -I flags;
+    # Cython's own cimport/.pxd search path is separate and needs
+    # include_path explicitly, or a cimport of a c-dependency's vendored
+    # (or generated, see `zang gen-stubs`) .pxd fails to resolve even though
+    # the same directory is already an Extension include dir.
+    ext_modules = cythonize(extensions, language_level="3", include_path=include_dirs)
 else:
     ext_modules = extensions
 

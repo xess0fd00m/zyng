@@ -15,18 +15,21 @@ The tool itself ships no compiled code.
 | `uvtool.py`   | Thin `uv ...` wrappers. **Single subprocess choke point** `_run(argv, cwd, env)`. |
 | `conan.py`    | Thin `conan ...` wrapper for the `--conan` backend of `add-c`. Own subprocess choke point `_run(argv, cwd)`, resolving a package's include/lib dirs and linker library names from `conan install --format=json`'s graph output. |
 | `gitdep.py`   | `add-c --git` backend: clone a repo, build it with zig via generated CMake compiler-wrapper scripts (or skip the build for `--build plain`). Own subprocess choke point `_run(argv, cwd)`. |
+| `stubgen.py`  | `add-c`'s automatic (and standalone `zang gen-stubs`) `.pxd` generation from vendored C headers, via the external `autopxd2` CLI. Own subprocess choke point `_run(argv)`. |
 | `templates/`  | Real Jinja2 templates for generated projects (the developer-facing contract).  |
 
 Dependency direction: `cli` -> {`scaffold`, `project`, `builder`, `conan`,
-`gitdep`}; all `uv` shell-outs route through `uvtool._run`, all `conan`
-shell-outs through `conan._run`, all `git`/`cmake` shell-outs through
-`gitdep._run`. `builder` depends on `project`; `gitdep` depends on `builder`
-(to resolve the same shared-vs-vendored `ziglang` as everything else);
-nothing depends on `cli`. C/C++ dependencies (`zang add-c`) come from a local
-directory (plain vendored files, no resolver), from Conan (`--conan <ref>`,
-resolved and installed via the `conan` CLI), or from git (`--git <url>`,
-cloned and optionally built via the `gitdep` module); see "C-dependency
-data-flow" below.
+`gitdep`, `stubgen`}; all `uv` shell-outs route through `uvtool._run`, all
+`conan` shell-outs through `conan._run`, all `git`/`cmake` shell-outs through
+`gitdep._run`, all `autopxd` shell-outs through `stubgen._run`. `builder`
+depends on `project`; `gitdep` depends on `builder` (to resolve the same
+shared-vs-vendored `ziglang` as everything else); nothing depends on `cli`.
+C/C++ dependencies (`zang add-c`) come from a local directory (plain vendored
+files, no resolver), from Conan (`--conan <ref>`, resolved and installed via
+the `conan` CLI), or from git (`--git <url>`, cloned and optionally built via
+the `gitdep` module); see "C-dependency data-flow" below. `.pxd` *generation*
+from a dependency's headers is automated regardless of which of the three
+backends vendored it (see "Header stub generation" below).
 
 ## `[tool.zang]` schema
 
@@ -198,8 +201,13 @@ zang add-c <name> --git URL [--rev REV] [--build cmake|plain] [--library LIB]...
     -> project.update_c_dependencies() appends [[tool.zang.c-dependencies]]
        with source = { kind = "git", url = ..., rev = ..., build = ... }
 
-.pyx ──cythonize (setup.py, include_dirs/library_dirs/libraries from
-       [[tool.zang.c-dependencies]])──▶ .c ──zig cc (CC/LDSHARED env)──▶ .so/.pyd
+All three backends then:
+    -> stubgen.generate(): generates include/<name>/<name>.pxd (warns, does
+       not fail add-c, if autopxd2 isn't installed -- see "Header stub
+       generation" below)
+
+.pyx ──cythonize (setup.py, include_dirs/library_dirs/libraries + include_path
+       from [[tool.zang.c-dependencies]])──▶ .c ──zig cc (CC/LDSHARED env)──▶ .so/.pyd
 ```
 
 There is no resolver step at *build* time either way: `setup.py` reads the
@@ -225,6 +233,50 @@ follow-up rather than blocking this first pass. `--library` still has to be
 supplied (or defaults to `<name>`, same heuristic as the local-directory path)
 for the git backend -- unlike Conan, a raw CMake install doesn't report linker
 names, so there is no `cpp_info` to read them from.
+
+## Header stub generation (`stubgen.py`, `zang gen-stubs`)
+
+`add-c` (and standalone `zang gen-stubs <name> [--header FILE]`, for
+regenerating after a header changes) generates `include/<name>/<name>.pxd`
+from a dependency's vendored headers via the external `autopxd2` CLI
+(`uv tool install autopxd2` -- not a hard zang dependency, same external-tool
+convention as `conan`/`git`/`cmake` for the other `add-c` backends), so a
+project's own `.pyx` can `cimport <name>` immediately.
+
+Three things worth recording about how this landed, each verified rather than
+assumed:
+
+- **Output location needed a build-system fix.** `<name>.pxd` lives inside
+  `include/<name>/`, alongside the vendored headers, rather than under
+  `src/<package>/`. That directory is already an `Extension.include_dirs`
+  entry for this dependency -- but `include_dirs` only reaches the *C
+  compiler's* `-I` flags, not Cython's separate `cimport`/`.pxd` search path
+  (confirmed empirically: a `cimport` failed with `'<name>.pxd' not found`
+  until `setup.py.j2`'s `cythonize()` call was given `include_path=
+  include_dirs` explicitly -- it previously called `cythonize(extensions,
+  language_level="3")` with no `include_path` at all). With that fix, no
+  further wiring is needed: the same list already assembled for
+  `include_dirs` doubles as the cimport search path.
+- **No `.pyi` is generated**, despite the tracking issue asking for "both
+  `.pxd` and `.pyi`" -- a `cdef extern from` declaration in a `.pxd` isn't
+  Python-callable at all without a hand-written `def`/`cpdef` wrapper `.pyx`,
+  whose API surface zang has no way to predict. A `.pyi` for the raw header
+  would describe a Python API that doesn't exist. The hand-authored `.pyi`
+  convention below is unaffected -- it still applies to whatever wrapper
+  module you write on top of the generated `.pxd`.
+- **No new `[tool.zang]` bookkeeping for "has generated stubs".** Because the
+  `.pxd` lives inside `include/<name>/`, `zang remove-c`'s existing
+  `rmtree(include/<name>)` already cleans it up; tracking it separately would
+  be redundant.
+
+`autopxd2` prefers a libclang backend for accurate types; without `libclang`
+installed it falls back to a legacy `pycparser` backend, whose warning
+(`stubgen._run` deliberately does not capture/suppress `autopxd`'s stderr) can
+matter: verified against a real `/usr/include/zlib.h`, the pycparser fallback
+collapses fixed-width and `size_t` typedefs pulled in transitively from
+`<stdint.h>` to plain `ctypedef int` -- correct for a dependency's own
+straightforward declarations, but a real fidelity gap for anything relying on
+one of those affected types directly.
 
 ## Stub (`.pyi`) generation
 

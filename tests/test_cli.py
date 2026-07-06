@@ -13,8 +13,9 @@ from typing import List
 import pytest
 from typer.testing import CliRunner
 
-from zang import scaffold, uvtool
+from zang import conan, scaffold, uvtool
 from zang.cli import app
+from zang.conan import ConanPackage
 from zang.project import Project
 
 runner = CliRunner()
@@ -499,6 +500,136 @@ def test_add_c_reverts_copied_files_on_pyproject_failure(tmp_path, monkeypatch) 
     result = runner.invoke(app, ["add-c", "zlib", "--include", str(src_include)])
     assert result.exit_code != 0
     assert not (tmp_path / "include/zlib").exists()
+
+
+# --- add-c --conan (Conan backend) ------------------------------------------
+
+
+def _fake_conan_install(tmp_path: Path, name: str = "fmt", with_lib: bool = True):
+    """Build a fake ConanPackage plus the on-disk files it points at."""
+    deploy_include = tmp_path.parent / f"{name}-conan-include"
+    deploy_include.mkdir(exist_ok=True)
+    (deploy_include / f"{name}.h").write_text("/* header */\n")
+    deploy_lib = None
+    libraries = [name]
+    if with_lib:
+        deploy_lib = tmp_path.parent / f"{name}-conan-lib"
+        deploy_lib.mkdir(exist_ok=True)
+        (deploy_lib / f"lib{name}.a").write_bytes(b"\x00")
+    else:
+        libraries = []
+    return ConanPackage(include=deploy_include, lib=deploy_lib, libraries=libraries)
+
+
+def test_add_c_conan_installs_and_registers_dependency(tmp_path, monkeypatch) -> None:
+    _make_project(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    package = _fake_conan_install(tmp_path, name="fmt")
+
+    calls = []
+
+    def fake_install(ref, options, deploy_dir):
+        calls.append((ref, list(options), deploy_dir))
+        return package
+
+    monkeypatch.setattr(conan, "install", fake_install)
+
+    result = runner.invoke(
+        app, ["add-c", "fmt", "--conan", "fmt/10.2.1", "--conan-option", "shared=False"]
+    )
+    assert result.exit_code == 0, result.output
+    assert (tmp_path / "include/fmt/fmt.h").is_file()
+    assert (tmp_path / "lib/fmt/libfmt.a").is_file()
+    assert calls == [("fmt/10.2.1", ["shared=False"], calls[0][2])]
+
+    project = Project.load(tmp_path)
+    dep = project.find_c_dependency("fmt")
+    assert dep is not None
+    assert dep.include == "include/fmt"
+    assert dep.lib == "lib/fmt"
+    assert dep.libraries == ["fmt"]
+    assert dep.source is not None
+    assert dep.source.kind == "conan"
+    assert dep.source.ref == "fmt/10.2.1"
+    assert dep.source.options == ["shared=False"]
+
+
+def test_add_c_conan_header_only_package(tmp_path, monkeypatch) -> None:
+    _make_project(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    package = _fake_conan_install(tmp_path, name="headeronly", with_lib=False)
+    monkeypatch.setattr(conan, "install", lambda ref, options, deploy_dir: package)
+
+    result = runner.invoke(app, ["add-c", "headeronly", "--conan", "headeronly/1.0"])
+    assert result.exit_code == 0, result.output
+
+    project = Project.load(tmp_path)
+    dep = project.find_c_dependency("headeronly")
+    assert dep is not None
+    assert dep.lib is None
+    assert dep.libraries == []
+    assert not (tmp_path / "lib/headeronly").exists()
+
+
+def test_add_c_conan_library_override(tmp_path, monkeypatch) -> None:
+    # --library should win over whatever Conan's cpp_info reports.
+    _make_project(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    package = _fake_conan_install(tmp_path, name="zlib")
+    monkeypatch.setattr(conan, "install", lambda ref, options, deploy_dir: package)
+
+    result = runner.invoke(
+        app, ["add-c", "zlib", "--conan", "zlib/1.3.1", "--library", "z_custom"]
+    )
+    assert result.exit_code == 0, result.output
+    dep = Project.load(tmp_path).find_c_dependency("zlib")
+    assert dep is not None
+    assert dep.libraries == ["z_custom"]
+
+
+def test_add_c_conan_and_include_mutually_exclusive(tmp_path, monkeypatch) -> None:
+    _make_project(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    src_include, _ = _fake_c_dep(tmp_path, name="zlib", with_lib=False)
+
+    result = runner.invoke(
+        app, ["add-c", "zlib", "--include", str(src_include), "--conan", "zlib/1.3.1"]
+    )
+    assert result.exit_code != 0
+
+
+def test_add_c_conan_option_without_conan_errors(tmp_path, monkeypatch) -> None:
+    _make_project(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    src_include, _ = _fake_c_dep(tmp_path, name="zlib", with_lib=False)
+
+    result = runner.invoke(
+        app,
+        ["add-c", "zlib", "--include", str(src_include), "--conan-option", "shared=False"],
+    )
+    assert result.exit_code != 0
+
+
+def test_add_c_requires_include_or_conan(tmp_path, monkeypatch) -> None:
+    _make_project(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    result = runner.invoke(app, ["add-c", "zlib"])
+    assert result.exit_code != 0
+
+
+def test_add_c_conan_install_failure_reports_error(tmp_path, monkeypatch) -> None:
+    _make_project(tmp_path)
+    monkeypatch.chdir(tmp_path)
+
+    def boom(ref, options, deploy_dir):
+        raise RuntimeError("conan install failed")
+
+    monkeypatch.setattr(conan, "install", boom)
+
+    result = runner.invoke(app, ["add-c", "zlib", "--conan", "zlib/1.3.1"])
+    assert result.exit_code != 0
+    assert not (tmp_path / "include/zlib").exists()
+    assert Project.load(tmp_path).find_c_dependency("zlib") is None
 
 
 def test_remove_c_removes_dependency_and_files(tmp_path, monkeypatch) -> None:

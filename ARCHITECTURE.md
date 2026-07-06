@@ -13,12 +13,15 @@ The tool itself ships no compiled code.
 | `scaffold.py` | Render `templates/*.j2` to disk; name -> package slug normalisation.            |
 | `builder.py`  | The zig compiler env contract (`zig_env`), shared-vs-vendored `ziglang` resolution (`ziglang_python`) + `build()` orchestration. |
 | `uvtool.py`   | Thin `uv ...` wrappers. **Single subprocess choke point** `_run(argv, cwd, env)`. |
+| `conan.py`    | Thin `conan ...` wrapper for the `--conan` backend of `add-c`. Own subprocess choke point `_run(argv, cwd)`, resolving a package's include/lib dirs and linker library names from `conan install --format=json`'s graph output. |
 | `templates/`  | Real Jinja2 templates for generated projects (the developer-facing contract).  |
 
-Dependency direction: `cli` -> {`scaffold`, `project`, `builder`}; all shell-outs
-route through `uvtool._run`. `builder` depends on `project`; nothing depends on
-`cli`. There is intentionally no package-manager integration (no Conan, no git
-dependency building) -- C/C++ dependencies are plain local directories.
+Dependency direction: `cli` -> {`scaffold`, `project`, `builder`, `conan`}; all
+`uv` shell-outs route through `uvtool._run`, all `conan` shell-outs through
+`conan._run`. `builder` depends on `project`; nothing depends on `cli`. C/C++
+dependencies (`zang add-c`) come from a local directory (plain vendored files,
+no resolver) or from Conan (`--conan <ref>`, resolved and installed via the
+`conan` CLI); see "C-dependency data-flow" below.
 
 ## `[tool.zang]` schema
 
@@ -165,13 +168,30 @@ differently:
 zang add-c <name> --include DIR [--lib DIR] [--library LIB]...
     -> copies DIR(s) into include/<name>, lib/<name>
     -> project.update_c_dependencies() appends [[tool.zang.c-dependencies]]
+       (no `source` -- plain local directory)
+
+zang add-c <name> --conan <ref> [--conan-option OPT]... [--library LIB]...
+    -> conan.install(ref, options, tmp_deploy_dir): `conan install --requires=<ref>
+       --deployer=full_deploy --format=json`, resolves include/lib dirs + linker
+       library names straight from the reported package's cpp_info (paths are
+       already rewritten by full_deploy to point at the deployed copy)
+    -> copies resolved include/lib dir(s) into include/<name>, lib/<name>
+    -> project.update_c_dependencies() appends [[tool.zang.c-dependencies]]
+       with source = { kind = "conan", ref = ..., options = [...] }
 
 .pyx ──cythonize (setup.py, include_dirs/library_dirs/libraries from
        [[tool.zang.c-dependencies]])──▶ .c ──zig cc (CC/LDSHARED env)──▶ .so/.pyd
 ```
 
-There is no external resolver step: `setup.py` reads the paths straight out of
-`pyproject.toml` at build time.
+There is no resolver step at *build* time either way: `setup.py` reads the
+vendored paths straight out of `pyproject.toml`, regardless of which backend
+populated `include/<name>`/`lib/<name>`. `source` only matters to `add-c`
+itself (and future re-fetch/lockfile tooling) -- once a dependency is vendored,
+Conan- and local-sourced entries look identical to the build.
+
+Only the requested package's own `cpp_info` is resolved for the Conan backend
+-- a package with transitive Conan dependencies needs each of those vendored
+with their own `add-c --conan` call; see `conan.install`'s docstring.
 
 ## Stub (`.pyi`) generation
 

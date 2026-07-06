@@ -5,7 +5,7 @@ Command map (CLI name -> function):
     build      -> build        compile the Cython extension(s) via zig
     add        -> add          add a Python dependency (uv add)
     remove     -> remove       remove a Python dependency (uv remove)
-    add-c      -> add_c        add a local C/C++ include/lib dependency
+    add-c      -> add_c        add a C/C++ dependency (local dir, or --conan <ref>)
     remove-c   -> remove_c     remove a local C/C++ dependency
     run        -> run          run a command inside the project venv (uv run)
     test       -> test         run the project test suite (pytest)
@@ -18,6 +18,7 @@ from __future__ import annotations
 import re
 import shutil
 import subprocess
+import tempfile
 from pathlib import Path
 from typing import List, Optional
 
@@ -26,8 +27,8 @@ from rich.console import Console
 from rich.markup import escape
 from rich.table import Table
 
-from zang import builder, scaffold, uvtool
-from zang.project import CDependency, Project, update_c_dependencies
+from zang import builder, conan, scaffold, uvtool
+from zang.project import CDependency, CDependencySource, Project, update_c_dependencies
 
 app = typer.Typer(
     name="zang",
@@ -216,24 +217,35 @@ def remove(
 @app.command("add-c")
 def add_c(
     name: str = typer.Argument(..., help="Name for this C/C++ dependency."),
-    include: Path = typer.Option(
-        ...,
+    include: Optional[Path] = typer.Option(
+        None,
         "--include",
         exists=True,
         file_okay=False,
-        help="Directory of headers to copy into include/<name>.",
+        help="Directory of headers to copy into include/<name>. Mutually exclusive with --conan.",
     ),
     lib: Optional[Path] = typer.Option(
         None,
         "--lib",
         exists=True,
         file_okay=False,
-        help="Directory of prebuilt libraries to copy into lib/<name> (omit for header-only deps).",
+        help="Directory of prebuilt libraries to copy into lib/<name> (omit for header-only deps). Only valid with --include.",
     ),
     library: List[str] = typer.Option(
         [],
         "--library",
-        help="Linker library name(s) (-l<name>). Defaults to <name> if omitted.",
+        help="Linker library name(s) (-l<name>). Defaults to <name> if omitted (--include), "
+        "or to Conan's reported libs (--conan).",
+    ),
+    conan_ref: Optional[str] = typer.Option(
+        None,
+        "--conan",
+        help="Conan package reference to install, e.g. 'fmt/10.2.1'. Mutually exclusive with --include/--lib.",
+    ),
+    conan_option: List[str] = typer.Option(
+        [],
+        "--conan-option",
+        help="Conan package option(s), e.g. 'shared=False'. Only valid with --conan.",
     ),
     force: bool = typer.Option(
         False,
@@ -241,7 +253,7 @@ def add_c(
         help="Overwrite an existing dependency with the same name.",
     ),
 ) -> None:
-    """Copy a local C/C++ dependency into the project and register it."""
+    """Vendor a C/C++ dependency (local directory, or a Conan package) and register it."""
     project = _load_project()
 
     if not _NAME_RE.match(name):
@@ -258,47 +270,99 @@ def add_c(
         )
         raise typer.Exit(1)
 
-    dest_include = project.include_dir / name
-    dest_lib = project.lib_dir / name if lib is not None else None
-
-    try:
-        if dest_include.exists():
-            shutil.rmtree(dest_include)
-        shutil.copytree(include, dest_include)
-        if lib is not None:
-            if dest_lib.exists():
-                shutil.rmtree(dest_lib)
-            shutil.copytree(lib, dest_lib)
-    except Exception as exc:
-        err_console.print(f"[bold red]Error copying dependency files:[/] {escape(str(exc))}")
-        raise typer.Exit(1)
-
-    if library:
-        libraries = list(library)
-    elif dest_lib is not None:
-        # Only default a -l<name> link flag when a lib/ dir was actually
-        # copied -- a header-only dependency has no library file to link.
-        libraries = [name]
-        console.print(
-            f"[yellow]note:[/] no --library given; assuming linker name '{name}'. "
-            "Override with --library if the actual library file differs "
-            "(e.g. zlib's binary is 'libz', not 'libzlib')."
+    if conan_ref is not None and (include is not None or lib is not None):
+        err_console.print(
+            "[bold red]Error:[/] --conan is mutually exclusive with --include/--lib."
         )
+        raise typer.Exit(1)
+    if conan_ref is None:
+        if include is None:
+            err_console.print(
+                "[bold red]Error:[/] pass either --include DIR (local dependency) or "
+                "--conan REF (e.g. --conan fmt/10.2.1)."
+            )
+            raise typer.Exit(1)
+        if conan_option:
+            err_console.print("[bold red]Error:[/] --conan-option only applies with --conan.")
+            raise typer.Exit(1)
+
+    dest_include = project.include_dir / name
+    dest_lib = project.lib_dir / name
+
+    if conan_ref is not None:
+        with tempfile.TemporaryDirectory(prefix="zang-conan-") as deploy_dir:
+            try:
+                package = conan.install(conan_ref, conan_option, Path(deploy_dir))
+            except RuntimeError as exc:
+                err_console.print(f"[bold red]Error installing Conan package:[/] {escape(str(exc))}")
+                raise typer.Exit(1)
+
+            if package.include is None:
+                err_console.print(
+                    f"[bold red]Error:[/] Conan package [cyan]{conan_ref}[/] reported no "
+                    "include directory; nothing to vendor."
+                )
+                raise typer.Exit(1)
+
+            try:
+                if dest_include.exists():
+                    shutil.rmtree(dest_include)
+                shutil.copytree(package.include, dest_include)
+                if package.lib is not None:
+                    if dest_lib.exists():
+                        shutil.rmtree(dest_lib)
+                    shutil.copytree(package.lib, dest_lib)
+            except Exception as exc:
+                err_console.print(
+                    f"[bold red]Error copying Conan package files:[/] {escape(str(exc))}"
+                )
+                raise typer.Exit(1)
+
+        has_lib = package.lib is not None
+        libraries = list(library) if library else list(package.libraries)
+        source = CDependencySource(kind="conan", ref=conan_ref, options=list(conan_option))
     else:
-        libraries = []
+        has_lib = lib is not None
+        try:
+            if dest_include.exists():
+                shutil.rmtree(dest_include)
+            shutil.copytree(include, dest_include)
+            if lib is not None:
+                if dest_lib.exists():
+                    shutil.rmtree(dest_lib)
+                shutil.copytree(lib, dest_lib)
+        except Exception as exc:
+            err_console.print(f"[bold red]Error copying dependency files:[/] {escape(str(exc))}")
+            raise typer.Exit(1)
+
+        if library:
+            libraries = list(library)
+        elif has_lib:
+            # Only default a -l<name> link flag when a lib/ dir was actually
+            # copied -- a header-only dependency has no library file to link.
+            libraries = [name]
+            console.print(
+                f"[yellow]note:[/] no --library given; assuming linker name '{name}'. "
+                "Override with --library if the actual library file differs "
+                "(e.g. zlib's binary is 'libz', not 'libzlib')."
+            )
+        else:
+            libraries = []
+        source = None
 
     dep = CDependency(
         name=name,
         include=str(dest_include.relative_to(project.root)),
-        lib=str(dest_lib.relative_to(project.root)) if dest_lib is not None else None,
+        lib=str(dest_lib.relative_to(project.root)) if has_lib else None,
         libraries=libraries,
+        source=source,
     )
     deps = [d for d in project.c_dependencies if d.name != name] + [dep]
     try:
         update_c_dependencies(project.pyproject_path, deps)
     except Exception as exc:
         shutil.rmtree(dest_include, ignore_errors=True)
-        if dest_lib is not None:
+        if has_lib:
             shutil.rmtree(dest_lib, ignore_errors=True)
         err_console.print(f"[bold red]Error:[/] {escape(str(exc))}")
         err_console.print("[yellow]Reverted copied files; no changes were kept.[/]")

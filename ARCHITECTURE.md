@@ -14,7 +14,7 @@ The tool itself ships no compiled code.
 | `builder.py`  | The zig compiler env contract (`zig_env`), shared-vs-vendored `ziglang` resolution (`ziglang_python`) + `build()` orchestration. |
 | `uvtool.py`   | Thin `uv ...` wrappers. **Single subprocess choke point** `_run(argv, cwd, env)`. |
 | `conan.py`    | Thin `conan ...` wrapper for the `--conan` backend of `add-c`. Own subprocess choke point `_run(argv, cwd)`, resolving a package's include/lib dirs and linker library names from `conan install --format=json`'s graph output. |
-| `gitdep.py`   | `add-c --git` backend: clone a repo, build it with zig via generated CMake compiler-wrapper scripts (or skip the build for `--build plain`). Own subprocess choke point `_run(argv, cwd)`. |
+| `gitdep.py`   | `add-c --git` backend: clone a repo, build it with zig via generated CMake or Autotools compiler-wrapper scripts (or skip the build for `--build plain`). Own subprocess choke point `_run(argv, cwd)`. |
 | `stubgen.py`  | `add-c`'s automatic (and standalone `zang gen-stubs`) `.pxd` generation from vendored C headers, via the external `autopxd2` CLI. Own subprocess choke point `_run(argv)`. |
 | `templates/`  | Real Jinja2 templates for generated projects (the developer-facing contract).  |
 
@@ -187,14 +187,24 @@ zang add-c <name> --conan <ref> [--conan-option OPT]... [--library LIB]...
     -> project.update_c_dependencies() appends [[tool.zang.c-dependencies]]
        with source = { kind = "conan", ref = ..., options = [...] }
 
-zang add-c <name> --git URL [--rev REV] [--build cmake|plain] [--library LIB]...
+zang add-c <name> --git URL [--rev REV] [--build cmake|configure|plain] [--library LIB]...
     -> gitdep.fetch_and_build(project, url, rev, build, ...):
          git clone URL, `git checkout REV` if given
-         --build cmake (default): generates zigcc/zigcxx/zigar wrapper scripts
-           (POSIX shell, `exec <ziglang_python invocation> -m ziglang <tool> "$@"`
-           -- CMAKE_<LANG>_COMPILER must be a single executable, hence the
+         --build cmake (default): fails fast if there's no CMakeLists.txt
+           (suggests --build configure/plain instead of a raw CMake error),
+           else generates zigcc/zigcxx/zigar wrapper scripts (POSIX shell,
+           `exec <ziglang_python invocation> -m ziglang <tool> "$@"` --
+           CMAKE_<LANG>_COMPILER must be a single executable, hence the
            wrapper), then `cmake -S -B -DCMAKE_C_COMPILER=... -DCMAKE_AR=...`,
            `cmake --build`, `cmake --install` to a scratch prefix
+         --build configure: bootstraps `configure` via `autoreconf -fi` first
+           if only `configure.ac`/`configure.in` exists (a raw git checkout
+           usually hasn't run autotools yet; a released tarball usually has),
+           generates zigcc/zigcxx/zigar/zigranlib wrapper scripts (Autotools'
+           static-archive convention needs RANLIB separately from AR -- `zig`
+           exposes it as `python -m ziglang ranlib`), then
+           `./configure --prefix=... --enable-static --disable-shared
+           CC=... CXX=... AR=... RANLIB=...`, `make`, `make install`
          --build plain: no build step, expects the checkout to already ship
            include/ and lib/ at its root
     -> copies resolved include/lib dir(s) into include/<name>, lib/<name>
@@ -231,8 +241,18 @@ Linux/macOS only for now: Windows needs a `.bat`-equivalent wrapper (batch
 files can't `exec`, and CMake generator selection differs), tracked as
 follow-up rather than blocking this first pass. `--library` still has to be
 supplied (or defaults to `<name>`, same heuristic as the local-directory path)
-for the git backend -- unlike Conan, a raw CMake install doesn't report linker
-names, so there is no `cpp_info` to read them from.
+for the git backend -- unlike Conan, neither a raw CMake install nor a raw
+`make install` reports linker names, so there is no `cpp_info` equivalent to
+read them from.
+
+The `configure` recipe's `autoreconf -fi` bootstrap only goes as far as
+`autoreconf` itself needs -- verified against a real-world repro (a project
+whose `configure.ac` calls the largely obsolete `AC_PROG_INTLTOOL`, requiring
+`intltool` to be installed): `autoreconf` fails there with its own clear
+`undefined or overquoted macro` error. That's a constraint of the project
+being built, not something this recipe can paper over; it's judged by whether
+it handles a project that ships a working `configure` or bootstraps cleanly
+with just autoconf/automake/libtool on PATH, which covers the common case.
 
 ## Header stub generation (`stubgen.py`, `zang gen-stubs`)
 

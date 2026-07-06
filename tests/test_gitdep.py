@@ -126,7 +126,9 @@ def test_fetch_and_build_cmake_invokes_configure_build_install(
         argv = [str(a) for a in argv]
         calls.append(argv)
         if argv[:2] == ["git", "clone"]:
-            pass  # clone_dir itself is created by TemporaryDirectory's parent in real use
+            clone_dir = Path(argv[3])
+            clone_dir.mkdir(parents=True)
+            (clone_dir / "CMakeLists.txt").write_text("")
         elif argv[0] == "cmake" and argv[1] == "--install":
             install_dir = tmp_path / "install"
             (install_dir / "include").mkdir(parents=True)
@@ -172,7 +174,11 @@ def test_fetch_and_build_cmake_wrapper_scripts_use_vendored_uv_run(
 
     def fake_run(argv, cwd=None, check=True):
         argv = [str(a) for a in argv]
-        if argv[0] == "cmake" and argv[1] == "--install":
+        if argv[:2] == ["git", "clone"]:
+            clone_dir = Path(argv[3])
+            clone_dir.mkdir(parents=True)
+            (clone_dir / "CMakeLists.txt").write_text("")
+        elif argv[0] == "cmake" and argv[1] == "--install":
             install_dir = tmp_path / "install"
             (install_dir / "include").mkdir(parents=True)
         return subprocess.CompletedProcess(argv, 0)
@@ -191,6 +197,121 @@ def test_fetch_and_build_cmake_wrapper_scripts_use_vendored_uv_run(
     assert "--no-sync python -m ziglang cc" in content
 
 
+def test_build_cmake_rejects_missing_cmakelists(monkeypatch, tmp_path: Path) -> None:
+    monkeypatch.setattr(sys, "platform", "linux")
+
+    def fake_run(argv, cwd=None, check=True):
+        argv = [str(a) for a in argv]
+        if argv[:2] == ["git", "clone"]:
+            Path(argv[3]).mkdir(parents=True)  # no CMakeLists.txt written
+        return subprocess.CompletedProcess(argv, 0)
+
+    monkeypatch.setattr(gitdep.subprocess, "run", fake_run)
+
+    project = _project(tmp_path)
+    with pytest.raises(RuntimeError, match="no CMakeLists.txt found"):
+        gitdep.fetch_and_build(
+            project, "https://example.com/mylib", None, "cmake", tmp_path / "clone", tmp_path / "install"
+        )
+
+
+def test_build_configure_runs_directly_when_configure_already_present(
+    monkeypatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(builder, "ziglang_python", lambda vendor_zig: "/fake/python")
+    calls: List[List[str]] = []
+
+    def fake_run(argv, cwd=None, check=True):
+        argv = [str(a) for a in argv]
+        calls.append(argv)
+        if argv[:2] == ["git", "clone"]:
+            clone_dir = Path(argv[3])
+            clone_dir.mkdir(parents=True)
+            (clone_dir / "configure").write_text("#!/bin/sh\n")
+        elif argv[:2] == ["make", "install"]:
+            install_dir = tmp_path / "install"
+            (install_dir / "include").mkdir(parents=True)
+            (install_dir / "lib").mkdir(parents=True)
+        return subprocess.CompletedProcess(argv, 0)
+
+    monkeypatch.setattr(gitdep.subprocess, "run", fake_run)
+
+    project = _project(tmp_path)
+    result = gitdep.fetch_and_build(
+        project, "https://example.com/mylib", None, "configure", tmp_path / "clone", tmp_path / "install"
+    )
+
+    # no autoreconf -- configure already existed
+    assert not any(argv[0] == "autoreconf" for argv in calls)
+    configure_call = next(argv for argv in calls if argv[0] == str(tmp_path / "clone" / "configure"))
+    assert f"--prefix={tmp_path / 'install'}" in configure_call
+    assert "--enable-static" in configure_call
+    assert "--disable-shared" in configure_call
+    assert any(a.startswith("CC=") for a in configure_call)
+    assert any(a.startswith("CXX=") for a in configure_call)
+    assert any(a.startswith("AR=") for a in configure_call)
+    assert any(a.startswith("RANLIB=") for a in configure_call)
+    assert any(argv[:2] == ["make", "install"] for argv in calls)
+    assert any(argv == ["make"] for argv in calls)
+
+    assert result.include == tmp_path / "install" / "include"
+    assert result.lib == tmp_path / "install" / "lib"
+
+
+def test_build_configure_bootstraps_via_autoreconf_when_missing(
+    monkeypatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(builder, "ziglang_python", lambda vendor_zig: "/fake/python")
+    calls: List[List[str]] = []
+
+    def fake_run(argv, cwd=None, check=True):
+        argv = [str(a) for a in argv]
+        calls.append(argv)
+        if argv[:2] == ["git", "clone"]:
+            clone_dir = Path(argv[3])
+            clone_dir.mkdir(parents=True)
+            (clone_dir / "configure.ac").write_text("")
+        elif argv == [str(tmp_path / "clone" / "autoreconf")]:
+            pass
+        elif argv[:1] == ["autoreconf"]:
+            # simulate autoreconf generating the configure script
+            (tmp_path / "clone" / "configure").write_text("#!/bin/sh\n")
+        elif argv[:2] == ["make", "install"]:
+            (tmp_path / "install" / "include").mkdir(parents=True)
+        return subprocess.CompletedProcess(argv, 0)
+
+    monkeypatch.setattr(gitdep.subprocess, "run", fake_run)
+
+    project = _project(tmp_path)
+    gitdep.fetch_and_build(
+        project, "https://example.com/mylib", None, "configure", tmp_path / "clone", tmp_path / "install"
+    )
+
+    assert calls[1] == ["autoreconf", "-fi"]
+
+
+def test_build_configure_raises_clear_error_when_not_autotools(
+    monkeypatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(sys, "platform", "linux")
+
+    def fake_run(argv, cwd=None, check=True):
+        argv = [str(a) for a in argv]
+        if argv[:2] == ["git", "clone"]:
+            Path(argv[3]).mkdir(parents=True)  # no configure / configure.ac / configure.in
+        return subprocess.CompletedProcess(argv, 0)
+
+    monkeypatch.setattr(gitdep.subprocess, "run", fake_run)
+
+    project = _project(tmp_path)
+    with pytest.raises(RuntimeError, match="doesn't look like an Autotools project"):
+        gitdep.fetch_and_build(
+            project, "https://example.com/mylib", None, "configure", tmp_path / "clone", tmp_path / "install"
+        )
+
+
 def test_fetch_and_build_rejects_windows(monkeypatch, tmp_path: Path) -> None:
     monkeypatch.setattr(sys, "platform", "win32")
     project = _project(tmp_path)
@@ -205,5 +326,5 @@ def test_fetch_and_build_rejects_unknown_build_recipe(monkeypatch, tmp_path: Pat
     project = _project(tmp_path)
     with pytest.raises(RuntimeError, match="unknown --build recipe"):
         gitdep.fetch_and_build(
-            project, "https://example.com/mylib", None, "configure", tmp_path / "clone", tmp_path / "install"
+            project, "https://example.com/mylib", None, "bogus", tmp_path / "clone", tmp_path / "install"
         )

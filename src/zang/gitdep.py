@@ -53,10 +53,28 @@ class GitDependency(NamedTuple):
         include: Path to the include directory, or None if none was found.
         lib: Path to the lib directory, or None (e.g. a header-only ``plain``
             checkout with no ``lib/``).
+        build_recipe: The recipe actually used -- either the caller's
+            explicit choice, or whichever :func:`_detect_build_recipe` picked
+            when the caller passed None.
     """
 
     include: Optional[Path]
     lib: Optional[Path]
+    build_recipe: str
+
+
+def _detect_build_recipe(clone_dir: Path) -> str:
+    """Infer a --build recipe by probing ``clone_dir`` for build-system files.
+
+    CMakeLists.txt -> ``"cmake"``; configure/configure.ac/configure.in ->
+    ``"configure"``; otherwise ``"plain"`` (e.g. a header-only repo that
+    already ships ``include/``/``lib/`` at its root).
+    """
+    if (clone_dir / "CMakeLists.txt").is_file():
+        return "cmake"
+    if any((clone_dir / f).is_file() for f in ("configure", "configure.ac", "configure.in")):
+        return "configure"
+    return "plain"
 
 
 def _ziglang_invocation_prefix(project: Project) -> List[str]:
@@ -220,7 +238,7 @@ def fetch_and_build(
     project: Project,
     url: str,
     rev: Optional[str],
-    build_recipe: str,
+    build_recipe: Optional[str],
     clone_dir: Path,
     install_dir: Path,
 ) -> GitDependency:
@@ -235,14 +253,15 @@ def fetch_and_build(
         build_recipe: ``"cmake"`` or ``"configure"`` (build with zig as the
             compiler via generated wrapper scripts) or ``"plain"`` (no build
             step -- the repo already ships ``include/``/``lib/`` at its root,
-            e.g. a header-only library).
+            e.g. a header-only library). None auto-detects by probing the
+            clone via :func:`_detect_build_recipe`.
         clone_dir: Where to clone the repo (must not already exist).
         install_dir: Where the build installs its output (``cmake``/
             ``configure`` recipes only; ignored for ``plain``).
 
     Returns:
-        The resolved include/lib directories, or None for either that isn't
-        found.
+        The resolved include/lib directories (None for either that isn't
+        found), and the build recipe actually used.
 
     Raises:
         RuntimeError: On an unsupported platform, an unknown ``build_recipe``,
@@ -260,12 +279,15 @@ def fetch_and_build(
             "'add-c --git' isn't supported on Windows yet (the zig wrapper-script "
             "wiring needs a .bat equivalent); see zang issue #38."
         )
-    if build_recipe not in BUILD_RECIPES:
+    if build_recipe is not None and build_recipe not in BUILD_RECIPES:
         raise RuntimeError(
             f"unknown --build recipe {build_recipe!r}; expected one of {BUILD_RECIPES}"
         )
 
     clone(url, rev, clone_dir)
+
+    if build_recipe is None:
+        build_recipe = _detect_build_recipe(clone_dir)
 
     if build_recipe == "plain":
         include = clone_dir / "include"
@@ -273,6 +295,7 @@ def fetch_and_build(
         return GitDependency(
             include=include if include.is_dir() else None,
             lib=lib if lib.is_dir() else None,
+            build_recipe=build_recipe,
         )
 
     if build_recipe == "configure":
@@ -281,4 +304,4 @@ def fetch_and_build(
         _build_cmake(project, clone_dir, install_dir)
 
     include, lib = _resolve_install_dirs(install_dir)
-    return GitDependency(include=include, lib=lib)
+    return GitDependency(include=include, lib=lib, build_recipe=build_recipe)

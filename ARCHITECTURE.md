@@ -173,12 +173,17 @@ differently:
 ## C-dependency data-flow
 
 ```
-zang add-c <name> --include DIR [--lib DIR] [--library LIB]...
+zang add-c [NAME] --include DIR [--lib DIR] [--library LIB]...
+    -> NAME inferred from DIR's basename if omitted (falls back to the parent
+       dir when DIR is a generic name like include/headers/inc -- ".../zlib/
+       include" -> "zlib"); --name NAME is an explicit override
     -> copies DIR(s) into include/<name>, lib/<name>
     -> project.update_c_dependencies() appends [[tool.zang.c-dependencies]]
        (no `source` -- plain local directory)
 
-zang add-c <name> --conan <ref> [--conan-option OPT]... [--library LIB]...
+zang add-c [NAME] --conan <ref> [--conan-option OPT]... [--library LIB]...
+    -> NAME inferred from <ref>'s package part if omitted (e.g. "fmt" from
+       "fmt/10.2.1"); --name NAME is an explicit override
     -> conan.install(ref, options, tmp_deploy_dir): `conan install --requires=<ref>
        --deployer=full_deploy --format=json`, resolves include/lib dirs + linker
        library names straight from the reported package's cpp_info (paths are
@@ -187,10 +192,16 @@ zang add-c <name> --conan <ref> [--conan-option OPT]... [--library LIB]...
     -> project.update_c_dependencies() appends [[tool.zang.c-dependencies]]
        with source = { kind = "conan", ref = ..., options = [...] }
 
-zang add-c <name> --git URL [--rev REV] [--build cmake|configure|plain] [--library LIB]...
+zang add-c [NAME] --git URL [--rev REV] [--build cmake|configure|plain] [--library LIB]...
+    -> NAME inferred from URL's last path segment if omitted (trailing .git
+       stripped, e.g. "libdbf" from ".../quentindemetz/libdbf"); --name NAME
+       is an explicit override
     -> gitdep.fetch_and_build(project, url, rev, build, ...):
          git clone URL, `git checkout REV` if given
-         --build cmake (default): fails fast if there's no CMakeLists.txt
+         --build omitted: auto-detected by probing the clone --
+           CMakeLists.txt present -> cmake; else configure/configure.ac/
+           configure.in present -> configure; else plain
+         --build cmake: fails fast if there's no CMakeLists.txt
            (suggests --build configure/plain instead of a raw CMake error),
            else generates zigcc/zigcxx/zigar wrapper scripts (POSIX shell,
            `exec <ziglang_python invocation> -m ziglang <tool> "$@"` --
@@ -209,7 +220,7 @@ zang add-c <name> --git URL [--rev REV] [--build cmake|configure|plain] [--libra
            include/ and lib/ at its root
     -> copies resolved include/lib dir(s) into include/<name>, lib/<name>
     -> project.update_c_dependencies() appends [[tool.zang.c-dependencies]]
-       with source = { kind = "git", url = ..., rev = ..., build = ... }
+       with source = { kind = "git", url = ..., rev = ..., build = <recipe actually used> }
 
 All three backends then:
     -> stubgen.generate(): generates include/<name>/<name>.pxd (warns, does
@@ -219,6 +230,13 @@ All three backends then:
 .pyx ──cythonize (setup.py, include_dirs/library_dirs/libraries + include_path
        from [[tool.zang.c-dependencies]])──▶ .c ──zig cc (CC/LDSHARED env)──▶ .so/.pyd
 ```
+
+`NAME` (positional) and `--name` are mutually exclusive ways to set the same
+value -- passing both is an error even if they agree. When neither is given,
+the inferred name still has to pass the same `_NAME_RE` validation as an
+explicit one; an inferred name that isn't a valid identifier (or collides with
+an existing dependency without `--force`) is reported the same way, telling
+the caller to pass `--name` to disambiguate.
 
 There is no resolver step at *build* time either way: `setup.py` reads the
 vendored paths straight out of `pyproject.toml`, regardless of which backend
@@ -243,7 +261,12 @@ follow-up rather than blocking this first pass. `--library` still has to be
 supplied (or defaults to `<name>`, same heuristic as the local-directory path)
 for the git backend -- unlike Conan, neither a raw CMake install nor a raw
 `make install` reports linker names, so there is no `cpp_info` equivalent to
-read them from.
+read them from. That default is more likely to be wrong now that `<name>` is
+often *inferred* from the URL rather than chosen by the caller to match the
+project's actual library output (e.g. a repo named `foo` whose `CMakeLists.txt`
+declares `project(foobar)` installs `libfoobar.a`, not `libfoo.a`) -- the
+printed note when no `--library` is given is the mitigation, not a fix; supply
+`--library` explicitly whenever the two names might not match.
 
 The `configure` recipe's `autoreconf -fi` bootstrap only goes as far as
 `autoreconf` itself needs -- verified against a real-world repro (a project

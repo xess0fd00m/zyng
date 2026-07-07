@@ -14,7 +14,7 @@ import pytest
 from typer.testing import CliRunner
 
 from zang import conan, gitdep, scaffold, stubgen, uvtool
-from zang.cli import app
+from zang.cli import _name_from_conan_ref, _name_from_git_url, _name_from_include_dir, app
 from zang.conan import ConanPackage
 from zang.gitdep import GitDependency
 from zang.project import Project
@@ -400,6 +400,43 @@ def test_info_runs_in_project(tmp_path, monkeypatch, recorder) -> None:
 
 
 # ---------------------------------------------------------------------------
+# add-c name inference helpers
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "url, expected",
+    [
+        ("https://github.com/quentindemetz/libdbf", "libdbf"),
+        ("https://github.com/quentindemetz/libdbf.git", "libdbf"),
+        ("https://github.com/quentindemetz/libdbf/", "libdbf"),
+        ("git@github.com:quentindemetz/libdbf.git", "libdbf"),
+    ],
+)
+def test_name_from_git_url(url: str, expected: str) -> None:
+    assert _name_from_git_url(url) == expected
+
+
+@pytest.mark.parametrize(
+    "ref, expected",
+    [
+        ("fmt/10.2.1", "fmt"),
+        ("zlib/1.3.1@user/channel", "zlib"),
+    ],
+)
+def test_name_from_conan_ref(ref: str, expected: str) -> None:
+    assert _name_from_conan_ref(ref) == expected
+
+
+def test_name_from_include_dir_uses_parent_for_generic_dirname(tmp_path: Path) -> None:
+    assert _name_from_include_dir(tmp_path / "zlib" / "include") == "zlib"
+
+
+def test_name_from_include_dir_uses_own_name_when_not_generic(tmp_path: Path) -> None:
+    assert _name_from_include_dir(tmp_path / "zlib") == "zlib"
+
+
+# ---------------------------------------------------------------------------
 # add-c / remove-c (local include/lib dirs, no package manager)
 # ---------------------------------------------------------------------------
 
@@ -753,7 +790,9 @@ def test_add_c_conan_install_failure_reports_error(tmp_path, monkeypatch) -> Non
 # --- add-c --git (git backend) ----------------------------------------------
 
 
-def _fake_git_result(tmp_path: Path, name: str = "mylib", with_lib: bool = True):
+def _fake_git_result(
+    tmp_path: Path, name: str = "mylib", with_lib: bool = True, build_recipe: str = "cmake"
+):
     """Build a fake GitDependency plus the on-disk files it points at."""
     resolved_include = tmp_path.parent / f"{name}-git-include"
     resolved_include.mkdir(exist_ok=True)
@@ -763,7 +802,7 @@ def _fake_git_result(tmp_path: Path, name: str = "mylib", with_lib: bool = True)
         resolved_lib = tmp_path.parent / f"{name}-git-lib"
         resolved_lib.mkdir(exist_ok=True)
         (resolved_lib / f"lib{name}.a").write_bytes(b"\x00")
-    return GitDependency(include=resolved_include, lib=resolved_lib)
+    return GitDependency(include=resolved_include, lib=resolved_lib, build_recipe=build_recipe)
 
 
 def test_add_c_git_builds_and_registers_dependency(tmp_path, monkeypatch) -> None:
@@ -781,12 +820,13 @@ def test_add_c_git_builds_and_registers_dependency(tmp_path, monkeypatch) -> Non
 
     cmd_result = runner.invoke(
         app,
-        ["add-c", "mylib", "--git", "https://example.com/mylib", "--rev", "v1.0", "--library", "mylib"],
+        ["add-c", "--git", "https://example.com/mylib", "--rev", "v1.0", "--library", "mylib"],
     )
     assert cmd_result.exit_code == 0, cmd_result.output
     assert (tmp_path / "include/mylib/mylib.h").is_file()
     assert (tmp_path / "lib/mylib/libmylib.a").is_file()
-    assert calls == [("https://example.com/mylib", "v1.0", "cmake")]
+    # --build omitted -- None flows through to fetch_and_build, which auto-detects.
+    assert calls == [("https://example.com/mylib", "v1.0", None)]
 
     project = Project.load(tmp_path)
     dep = project.find_c_dependency("mylib")
@@ -800,10 +840,72 @@ def test_add_c_git_builds_and_registers_dependency(tmp_path, monkeypatch) -> Non
     assert dep.source.build == "cmake"
 
 
+def test_add_c_git_infers_name_from_url(tmp_path, monkeypatch) -> None:
+    _make_project(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    result = _fake_git_result(tmp_path, name="libdbf")
+    monkeypatch.setattr(gitdep, "fetch_and_build", lambda *a, **k: result)
+
+    cmd_result = runner.invoke(
+        app, ["add-c", "--git", "https://github.com/quentindemetz/libdbf"]
+    )
+    assert cmd_result.exit_code == 0, cmd_result.output
+    dep = Project.load(tmp_path).find_c_dependency("libdbf")
+    assert dep is not None
+
+
+def test_add_c_git_name_option_overrides_inferred_name(tmp_path, monkeypatch) -> None:
+    _make_project(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    result = _fake_git_result(tmp_path, name="mylib2")
+    monkeypatch.setattr(gitdep, "fetch_and_build", lambda *a, **k: result)
+
+    cmd_result = runner.invoke(
+        app, ["add-c", "--git", "https://example.com/mylib", "--name", "mylib2"]
+    )
+    assert cmd_result.exit_code == 0, cmd_result.output
+    assert Project.load(tmp_path).find_c_dependency("mylib2") is not None
+    assert Project.load(tmp_path).find_c_dependency("mylib") is None
+
+
+def test_add_c_name_positional_and_option_conflict_errors(tmp_path, monkeypatch) -> None:
+    _make_project(tmp_path)
+    monkeypatch.chdir(tmp_path)
+
+    result = runner.invoke(
+        app, ["add-c", "mylib", "--git", "https://example.com/mylib", "--name", "other"]
+    )
+    assert result.exit_code != 0
+
+
+def test_add_c_conan_infers_name_from_ref(tmp_path, monkeypatch) -> None:
+    _make_project(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    package = _fake_conan_install(tmp_path, name="fmt")
+    monkeypatch.setattr(conan, "install", lambda ref, options, deploy_dir: package)
+
+    result = runner.invoke(app, ["add-c", "--conan", "fmt/10.2.1"])
+    assert result.exit_code == 0, result.output
+    assert Project.load(tmp_path).find_c_dependency("fmt") is not None
+
+
+def test_add_c_include_infers_name_from_generic_dirname(tmp_path, monkeypatch) -> None:
+    _make_project(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    lib_root = tmp_path.parent / "zlib"
+    src_include = lib_root / "include"
+    src_include.mkdir(parents=True)
+    (src_include / "zlib.h").write_text("/* header */\n")
+
+    result = runner.invoke(app, ["add-c", "--include", str(src_include)])
+    assert result.exit_code == 0, result.output
+    assert Project.load(tmp_path).find_c_dependency("zlib") is not None
+
+
 def test_add_c_git_plain_build_recipe(tmp_path, monkeypatch) -> None:
     _make_project(tmp_path)
     monkeypatch.chdir(tmp_path)
-    result = _fake_git_result(tmp_path, name="headeronly", with_lib=False)
+    result = _fake_git_result(tmp_path, name="headeronly", with_lib=False, build_recipe="plain")
 
     def fake_fetch_and_build(project, url, rev, build, clone_dir, install_dir):
         assert build == "plain"
@@ -857,7 +959,9 @@ def test_add_c_git_no_include_found_errors(tmp_path, monkeypatch) -> None:
     _make_project(tmp_path)
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(
-        gitdep, "fetch_and_build", lambda *a, **k: GitDependency(include=None, lib=None)
+        gitdep,
+        "fetch_and_build",
+        lambda *a, **k: GitDependency(include=None, lib=None, build_recipe="cmake"),
     )
 
     result = runner.invoke(app, ["add-c", "mylib", "--git", "https://example.com/mylib"])

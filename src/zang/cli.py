@@ -302,6 +302,13 @@ def add_c(
         "include/ and lib/ at its root). Auto-detected from the clone's contents "
         "when omitted.",
     ),
+    git_target: Optional[str] = typer.Option(
+        None,
+        "--target",
+        help="Zig target triple to cross-compile this git dependency for (only valid with "
+        "--git, e.g. 'x86_64-windows-gnu'). Pass the same triple to 'zang build --target' "
+        "so the extension itself is compiled for it too.",
+    ),
     force: bool = typer.Option(
         False,
         "--force",
@@ -341,6 +348,9 @@ def add_c(
         raise typer.Exit(1)
     if git_url is None and git_build is not None:
         err_console.print("[bold red]Error:[/] --build only applies with --git.")
+        raise typer.Exit(1)
+    if git_url is None and git_target is not None:
+        err_console.print("[bold red]Error:[/] --target only applies with --git.")
         raise typer.Exit(1)
 
     if explicit_name is not None:
@@ -416,6 +426,7 @@ def add_c(
                     git_build,
                     scratch_path / "src",
                     scratch_path / "install",
+                    target=git_target,
                 )
             except RuntimeError as exc:
                 err_console.print(f"[bold red]Error building git dependency:[/] {escape(str(exc))}")
@@ -456,6 +467,12 @@ def add_c(
             libraries = []
         if git_build is None:
             console.print(f"[yellow]note:[/] no --build given; auto-detected '{result.build_recipe}'.")
+        if git_target:
+            console.print(
+                f"[yellow]note:[/] built for target '{git_target}' -- run "
+                f"[cyan]zang build --target {git_target}[/] too, so the extension itself is "
+                "compiled for the same target."
+            )
         source = CDependencySource(kind="git", url=git_url, rev=git_rev, build=result.build_recipe)
 
     else:

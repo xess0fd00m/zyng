@@ -2,7 +2,7 @@
 
 Builds go through zig -- the same guarantee ``zang build`` gives the Cython
 extension itself, no system gcc/clang/MSVC -- by pointing the build system's
-compiler hooks at tiny generated wrapper scripts that ``exec`` the same
+compiler hooks at tiny generated wrapper scripts that ``exec``/invoke the same
 ``<python> -m ziglang <tool>`` invocation :func:`zang.builder.zig_env` uses,
 resolved via :func:`zang.builder.ziglang_python` so shared-vs-vendored
 ``ziglang`` works identically to the rest of zang. CMake requires
@@ -10,7 +10,11 @@ resolved via :func:`zang.builder.ziglang_python` so shared-vs-vendored
 which is why a wrapper script is needed at all -- verified empirically:
 passing ``"<python> -m ziglang cc"`` directly is not accepted.
 
-Linux/macOS only for this first pass -- see :func:`fetch_and_build`.
+``--build cmake`` works natively on Windows too (a ``.bat`` wrapper instead of
+a POSIX shell script, plus forcing CMake's ``Ninja`` generator since zig cc/ar
+don't speak the default generator's MSVC-flavoured conventions); ``--build
+configure`` does not (GNU Autotools isn't a native Windows toolchain) -- see
+:func:`fetch_and_build`.
 """
 
 from __future__ import annotations
@@ -32,17 +36,67 @@ AUTORECONF = "autoreconf"
 #: ``--build`` recipes ``add-c --git`` understands.
 BUILD_RECIPES = ("cmake", "configure", "plain")
 
+#: zig target triple -> GNU Autoconf ``--host`` triple, for ``--build configure``
+#: cross-compilation. zig's ``<arch>-<os>-<abi>`` triples don't match GNU's
+#: ``<arch>-<vendor>-<os>[-<abi>]`` convention, so this is an explicit,
+#: deliberately small table -- an unmapped target is a clear error rather than
+#: a silently wrong ``--host=`` guess.
+_AUTOCONF_HOST_TRIPLES = {
+    "x86_64-windows-gnu": "x86_64-w64-mingw32",
+    "aarch64-windows-gnu": "aarch64-w64-mingw32",
+    "x86_64-linux-gnu": "x86_64-linux-gnu",
+    "aarch64-linux-gnu": "aarch64-linux-gnu",
+    "x86_64-macos": "x86_64-apple-darwin",
+    "aarch64-macos": "aarch64-apple-darwin",
+}
 
-def _run(argv: Sequence[str], cwd: Optional[Path] = None) -> subprocess.CompletedProcess:
-    """Run a subprocess -- the single choke point for this module's shell-outs."""
+#: zig target triple's OS component -> CMake's CMAKE_SYSTEM_NAME.
+_CMAKE_SYSTEM_NAMES = {
+    "windows": "Windows",
+    "linux": "Linux",
+    "macos": "Darwin",
+}
+
+
+def _run(
+    argv: Sequence[str], cwd: Optional[Path] = None, capture: bool = False
+) -> subprocess.CompletedProcess:
+    """Run a subprocess -- the single choke point for this module's shell-outs.
+
+    ``capture=True`` collects stdout+stderr instead of letting them stream
+    live, so the caller can inspect it (see the ``intltool`` hint in
+    :func:`_build_configure`) -- it's still printed afterwards either way, so
+    nothing is silently swallowed on success or failure.
+    """
     argv = [str(a) for a in argv]
     try:
+        if capture:
+            proc = subprocess.run(
+                argv,
+                cwd=str(cwd) if cwd is not None else None,
+                check=True,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+            )
+            if proc.stdout:
+                print(proc.stdout, end="")
+            return proc
         return subprocess.run(argv, cwd=str(cwd) if cwd is not None else None, check=True)
     except FileNotFoundError as exc:
         raise RuntimeError(f"{argv[0]!r} not found on PATH.") from exc
     except subprocess.CalledProcessError as exc:
+        hint = ""
+        if capture and exc.stdout:
+            print(exc.stdout, end="")
+            if "intltool" in exc.stdout.lower():
+                hint = (
+                    " -- this looks like it needs the 'intltool' package (e.g. "
+                    "'sudo apt install intltool' / 'sudo pacman -S intltool' / "
+                    "'brew install intltool'); install it and retry."
+                )
         raise RuntimeError(
-            f"'{' '.join(argv)}' failed (exit {exc.returncode}); see output above."
+            f"'{' '.join(argv)}' failed (exit {exc.returncode}); see output above.{hint}"
         ) from exc
 
 
@@ -92,16 +146,35 @@ def _ziglang_invocation_prefix(project: Project) -> List[str]:
     return [python]
 
 
-def _write_wrapper_script(dest: Path, argv_prefix: Sequence[str], subcommand: str) -> None:
-    """Write a POSIX shell script at ``dest`` that execs ``<argv_prefix> -m ziglang <subcommand>``."""
+def _write_wrapper_script(
+    dest: Path, argv_prefix: Sequence[str], subcommand: str, target: Optional[str] = None
+) -> Path:
+    """Write a wrapper script at (or near) ``dest`` invoking ``<argv_prefix> -m ziglang <subcommand>``.
+
+    POSIX shell (``exec``) on Linux/macOS; a ``.bat`` file (forwarding args and
+    the exit code, since batch can't ``exec``-replace the process) on Windows.
+    ``target``, if given, is baked in as a fixed ``-target <triple>`` argument
+    ahead of the passed-through args, so every invocation the build system
+    makes through this wrapper cross-compiles automatically.
+
+    Returns the actual path written (``dest`` plus ``.bat`` on Windows).
+    """
     quoted_prefix = " ".join(shlex.quote(str(a)) for a in argv_prefix)
-    dest.write_text(f'#!/bin/sh\nexec {quoted_prefix} -m ziglang {subcommand} "$@"\n')
+    target_args = f" -target {target}" if target else ""
+    if sys.platform == "win32":
+        dest = dest.with_name(dest.name + ".bat")
+        dest.write_text(
+            f"@echo off\r\n{quoted_prefix} -m ziglang {subcommand}{target_args} %*\r\n"
+        )
+        return dest
+    dest.write_text(f'#!/bin/sh\nexec {quoted_prefix} -m ziglang {subcommand}{target_args} "$@"\n')
     mode = dest.stat().st_mode
     dest.chmod(mode | stat.S_IEXEC | stat.S_IXGRP | stat.S_IXOTH)
+    return dest
 
 
 def _write_zig_wrappers(
-    project: Project, wrappers_dir: Path, tools: Dict[str, str]
+    project: Project, wrappers_dir: Path, tools: Dict[str, str], target: Optional[str] = None
 ) -> Dict[str, Path]:
     """Write one wrapper script per ``{key: ziglang-subcommand}`` in ``tools``.
 
@@ -112,9 +185,34 @@ def _write_zig_wrappers(
     paths = {}
     for key, subcommand in tools.items():
         dest = wrappers_dir / f"zig{key}"
-        _write_wrapper_script(dest, prefix, subcommand)
-        paths[key] = dest
+        paths[key] = _write_wrapper_script(dest, prefix, subcommand, target=target)
     return paths
+
+
+def _cmake_system_name(target: str) -> str:
+    """Map a zig target triple's OS component to CMake's ``CMAKE_SYSTEM_NAME``."""
+    os_part = target.split("-")[1] if target.count("-") >= 1 else target
+    return _CMAKE_SYSTEM_NAMES.get(os_part, os_part.capitalize())
+
+
+def _cmake_system_processor(target: str) -> str:
+    """Return a zig target triple's arch component, for ``CMAKE_SYSTEM_PROCESSOR``."""
+    return target.split("-")[0]
+
+
+def _autoconf_host_triple(target: str) -> str:
+    """Map a zig target triple to the GNU Autoconf ``--host`` triple it corresponds to.
+
+    Raises RuntimeError for anything not in :data:`_AUTOCONF_HOST_TRIPLES` --
+    an unmapped target is a clear error, not a silently wrong ``--host=`` guess.
+    """
+    try:
+        return _AUTOCONF_HOST_TRIPLES[target]
+    except KeyError:
+        raise RuntimeError(
+            f"don't know the GNU Autotools --host triple for zig target {target!r}; "
+            f"--build configure supports --target for: {sorted(_AUTOCONF_HOST_TRIPLES)}"
+        ) from None
 
 
 def _resolve_install_dirs(install_dir: Path) -> Tuple[Optional[Path], Optional[Path]]:
@@ -152,8 +250,16 @@ def clone(url: str, rev: Optional[str], dest: Path) -> None:
         _run([GIT, "checkout", rev], cwd=dest)
 
 
-def _build_cmake(project: Project, clone_dir: Path, install_dir: Path) -> None:
-    """Configure/build/install ``clone_dir`` with CMake, compiled with zig."""
+def _build_cmake(
+    project: Project, clone_dir: Path, install_dir: Path, target: Optional[str] = None
+) -> None:
+    """Configure/build/install ``clone_dir`` with CMake, compiled with zig.
+
+    Works natively on Windows: the wrapper scripts become ``.bat`` files (see
+    :func:`_write_wrapper_script`) and the generator is forced to ``Ninja``,
+    since CMake's default Windows generator expects an MSVC-flavoured
+    compiler, not zig cc/ar's clang/GNU-style invocation.
+    """
     if not (clone_dir / "CMakeLists.txt").is_file():
         raise RuntimeError(
             f"no CMakeLists.txt found in {clone_dir} -- if this repo uses Autotools "
@@ -161,31 +267,44 @@ def _build_cmake(project: Project, clone_dir: Path, install_dir: Path) -> None:
             "and lib/ at its root"
         )
 
-    wrappers = _write_zig_wrappers(
-        project, clone_dir.parent / f"{clone_dir.name}-zig-wrappers", {"cc": "cc", "cxx": "c++", "ar": "ar"}
-    )
+    # -target only applies to the compilers -- zig ar just packs already-compiled
+    # objects into an archive and doesn't accept (or need) a target triple.
+    wrappers_dir = clone_dir.parent / f"{clone_dir.name}-zig-wrappers"
+    wrappers = _write_zig_wrappers(project, wrappers_dir, {"cc": "cc", "cxx": "c++"}, target=target)
+    wrappers.update(_write_zig_wrappers(project, wrappers_dir, {"ar": "ar"}))
 
     build_dir = clone_dir.parent / f"{clone_dir.name}-build"
-    _run(
-        [
-            CMAKE,
-            "-S",
-            str(clone_dir),
-            "-B",
-            str(build_dir),
-            f"-DCMAKE_C_COMPILER={wrappers['cc']}",
-            f"-DCMAKE_CXX_COMPILER={wrappers['cxx']}",
-            f"-DCMAKE_AR={wrappers['ar']}",
-            f"-DCMAKE_INSTALL_PREFIX={install_dir}",
-            "-DCMAKE_BUILD_TYPE=Release",
-            "-DBUILD_SHARED_LIBS=OFF",
+    cmake_args = [
+        CMAKE,
+        "-S",
+        str(clone_dir),
+        "-B",
+        str(build_dir),
+        f"-DCMAKE_C_COMPILER={wrappers['cc']}",
+        f"-DCMAKE_CXX_COMPILER={wrappers['cxx']}",
+        f"-DCMAKE_AR={wrappers['ar']}",
+        f"-DCMAKE_INSTALL_PREFIX={install_dir}",
+        "-DCMAKE_BUILD_TYPE=Release",
+        "-DBUILD_SHARED_LIBS=OFF",
+    ]
+    if target:
+        # Puts CMake in proper cross-compiling mode (CMAKE_CROSSCOMPILING=TRUE),
+        # which skips TRY_RUN checks that would otherwise try to execute a
+        # target-arch binary on the host.
+        cmake_args += [
+            f"-DCMAKE_SYSTEM_NAME={_cmake_system_name(target)}",
+            f"-DCMAKE_SYSTEM_PROCESSOR={_cmake_system_processor(target)}",
         ]
-    )
+    if sys.platform == "win32":
+        cmake_args += ["-G", "Ninja"]
+    _run(cmake_args)
     _run([CMAKE, "--build", str(build_dir), "-j"])
     _run([CMAKE, "--install", str(build_dir)])
 
 
-def _build_configure(project: Project, clone_dir: Path, install_dir: Path) -> None:
+def _build_configure(
+    project: Project, clone_dir: Path, install_dir: Path, target: Optional[str] = None
+) -> None:
     """Configure/build/install ``clone_dir`` with GNU Autotools, compiled with zig.
 
     Bootstraps ``configure`` via ``autoreconf -fi`` first if it isn't already
@@ -198,7 +317,8 @@ def _build_configure(project: Project, clone_dir: Path, install_dir: Path) -> No
         Bootstrapping only goes as far as ``autoreconf -fi`` itself needs --
         a project whose ``configure.ac`` depends on further tooling (e.g. the
         legacy `intltool`, still required by some older projects) will still
-        fail, with autoreconf's own clear error naming the missing macro/tool.
+        fail, with autoreconf's own clear error naming the missing macro/tool
+        (plus a one-line hint identifying ``intltool`` by name, see :func:`_run`).
         That's a real constraint of the project being built, not something
         this recipe can paper over.
     """
@@ -209,29 +329,39 @@ def _build_configure(project: Project, clone_dir: Path, install_dir: Path) -> No
                 f"no configure, configure.ac, or configure.in found in {clone_dir} -- "
                 "doesn't look like an Autotools project"
             )
-        _run([AUTORECONF, "-fi"], cwd=clone_dir)
+        _run([AUTORECONF, "-fi"], cwd=clone_dir, capture=True)
 
-    wrappers = _write_zig_wrappers(
-        project,
-        clone_dir.parent / f"{clone_dir.name}-zig-wrappers",
-        {"cc": "cc", "cxx": "c++", "ar": "ar", "ranlib": "ranlib"},
-    )
+    # -target only applies to the compilers -- zig ar/ranlib just operate on
+    # already-compiled objects and don't accept (or need) a target triple.
+    wrappers_dir = clone_dir.parent / f"{clone_dir.name}-zig-wrappers"
+    wrappers = _write_zig_wrappers(project, wrappers_dir, {"cc": "cc", "cxx": "c++"}, target=target)
+    wrappers.update(_write_zig_wrappers(project, wrappers_dir, {"ar": "ar", "ranlib": "ranlib"}))
 
-    _run(
-        [
-            str(configure),
-            f"--prefix={install_dir}",
-            "--enable-static",
-            "--disable-shared",
-            f"CC={wrappers['cc']}",
-            f"CXX={wrappers['cxx']}",
-            f"AR={wrappers['ar']}",
-            f"RANLIB={wrappers['ranlib']}",
-        ],
-        cwd=clone_dir,
-    )
+    configure_args = [
+        str(configure),
+        f"--prefix={install_dir}",
+        "--enable-static",
+        "--disable-shared",
+        f"CC={wrappers['cc']}",
+        f"CXX={wrappers['cxx']}",
+        f"AR={wrappers['ar']}",
+        f"RANLIB={wrappers['ranlib']}",
+    ]
+    if target:
+        configure_args.append(f"--host={_autoconf_host_triple(target)}")
+    _run(configure_args, cwd=clone_dir)
     _run(["make"], cwd=clone_dir)
     _run(["make", "install"], cwd=clone_dir)
+
+
+def _reject_configure_on_windows(build_recipe: str) -> None:
+    if sys.platform == "win32" and build_recipe == "configure":
+        raise RuntimeError(
+            "'--build configure' isn't supported natively on Windows (GNU Autotools -- "
+            "autoreconf/configure/make -- aren't native Windows tools). Run zang inside "
+            "MSYS2 or WSL for this dependency, or use --build cmake/plain if the project "
+            "supports one of those instead."
+        )
 
 
 def fetch_and_build(
@@ -241,6 +371,7 @@ def fetch_and_build(
     build_recipe: Optional[str],
     clone_dir: Path,
     install_dir: Path,
+    target: Optional[str] = None,
 ) -> GitDependency:
     """Clone ``url``, optionally build it with zig, and resolve include/lib dirs.
 
@@ -258,38 +389,47 @@ def fetch_and_build(
         clone_dir: Where to clone the repo (must not already exist).
         install_dir: Where the build installs its output (``cmake``/
             ``configure`` recipes only; ignored for ``plain``).
+        target: Optional zig target triple to cross-compile this dependency
+            for (e.g. ``"x86_64-windows-gnu"``). Baked into the generated
+            wrapper scripts as a fixed ``-target`` argument; also drives
+            CMake's ``CMAKE_SYSTEM_NAME``/``CMAKE_SYSTEM_PROCESSOR`` (cmake
+            recipe) or ``--host=`` (configure recipe, via a small zig-triple
+            -> GNU-triple table). Meaningless with ``"plain"`` (nothing gets
+            compiled) -- rejected as an error rather than silently ignored.
 
     Returns:
         The resolved include/lib directories (None for either that isn't
         found), and the build recipe actually used.
 
     Raises:
-        RuntimeError: On an unsupported platform, an unknown ``build_recipe``,
-            or any git/cmake/autoreconf/configure/make failure.
+        RuntimeError: On an unknown ``build_recipe``, ``--build configure`` on
+            Windows, ``target`` combined with ``build_recipe="plain"``, an
+            unmapped cross-compile ``target`` for the ``configure`` recipe, or
+            any git/cmake/autoreconf/configure/make failure.
 
     Note:
-        Linux/macOS only for now -- both build recipes need a single
-        executable per compiler hook, so they generate POSIX shell wrapper
-        scripts around ``<python> -m ziglang <tool>``. Windows needs ``.bat``
-        equivalents plus a different generator/shell story; tracked as
-        follow-up rather than blocking this first pass (see issue #38).
+        ``cmake`` works natively on Windows (see :func:`_build_cmake`);
+        ``configure`` does not and is rejected with a clear error instead of
+        failing confusingly partway through.
     """
-    if sys.platform == "win32":
-        raise RuntimeError(
-            "'add-c --git' isn't supported on Windows yet (the zig wrapper-script "
-            "wiring needs a .bat equivalent); see zang issue #38."
-        )
     if build_recipe is not None and build_recipe not in BUILD_RECIPES:
         raise RuntimeError(
             f"unknown --build recipe {build_recipe!r}; expected one of {BUILD_RECIPES}"
         )
+    if build_recipe is not None:
+        _reject_configure_on_windows(build_recipe)
 
     clone(url, rev, clone_dir)
 
     if build_recipe is None:
         build_recipe = _detect_build_recipe(clone_dir)
+        _reject_configure_on_windows(build_recipe)
 
     if build_recipe == "plain":
+        if target is not None:
+            raise RuntimeError(
+                "--target has no effect with --build plain (nothing gets compiled); omit it."
+            )
         include = clone_dir / "include"
         lib = clone_dir / "lib"
         return GitDependency(
@@ -299,9 +439,9 @@ def fetch_and_build(
         )
 
     if build_recipe == "configure":
-        _build_configure(project, clone_dir, install_dir)
+        _build_configure(project, clone_dir, install_dir, target=target)
     else:
-        _build_cmake(project, clone_dir, install_dir)
+        _build_cmake(project, clone_dir, install_dir, target=target)
 
     include, lib = _resolve_install_dirs(install_dir)
     return GitDependency(include=include, lib=lib, build_recipe=build_recipe)

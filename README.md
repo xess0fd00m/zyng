@@ -78,7 +78,7 @@ extension module.
 | `zang build` | Cythonize and compile the extension(s) in place using zig. | `--release` (`-O3`), `--target <zig-triple>` |
 | `zang add <pkgs...>` | Add Python dependency(ies) (`uv add`). | `--dev` |
 | `zang remove <pkgs...>` | Remove Python dependency(ies) (`uv remove`). | `--dev` |
-| `zang add-c [name]` | Vendor a C/C++ dependency into the project: a local include (and optionally lib) dir, a Conan package, or a git repo built with zig; also generates a `.pxd`. `name` is inferred from `--git`/`--conan`/`--include` when omitted. | `--name`, `--include`, `--lib`, `--library`, `--conan`, `--conan-option`, `--git`, `--rev`, `--build`, `--force` |
+| `zang add-c [name]` | Vendor a C/C++ dependency into the project: a local include (and optionally lib) dir, a Conan package, or a git repo built with zig; also generates a `.pxd`. `name` is inferred from `--git`/`--conan`/`--include` when omitted. | `--name`, `--include`, `--lib`, `--library`, `--conan`, `--conan-option`, `--git`, `--rev`, `--build`, `--target`, `--force` |
 | `zang remove-c <name>` | Remove a registered C/C++ dependency and its copied files (including any generated `.pxd`). | `--keep-files` |
 | `zang gen-stubs <name>` | (Re)generate a Cython `.pxd` for a registered C dependency's headers. | `--header` |
 | `zang run -- <cmd...>` | Run a command inside the project venv (`uv run`). | — |
@@ -200,11 +200,35 @@ fast with a message suggesting `--build configure`/`--build plain` rather than a
 it first via `autoreconf -fi` if the repo only ships `configure.ac`/`configure.in`, which needs
 `autoreconf` on PATH), then `make`, then `make install`; a project whose own `configure.ac` needs
 further tooling (e.g. the legacy `intltool`) will still fail, with autoreconf's own error naming
-what's missing — that's a constraint of the project being built, not something this recipe papers
-over. `--build plain` skips the build step entirely and expects the repo to already ship
-`include/`/`lib/` at its root (e.g. a header-only library). `--rev` checks out a branch/tag/commit;
-omit it for the repo's default branch. Linux/macOS only for now — the `cmake`/`configure` recipes'
-wrapper-script wiring needs a Windows equivalent (tracked separately).
+what's missing, plus a one-line hint calling out `intltool` by name if that's what the error
+mentions — that's a constraint of the project being built, not something this recipe papers over.
+`--build plain` skips the build step entirely and expects the repo to already ship `include/`/`lib/`
+at its root (e.g. a header-only library). `--rev` checks out a branch/tag/commit; omit it for the
+repo's default branch.
+
+**Windows:** `--build cmake` works natively (a generated `.bat` wrapper instead of a POSIX shell
+script, and CMake's generator forced to `Ninja` since zig cc/ar don't speak the default generator's
+MSVC-flavoured conventions). `--build configure` does not — GNU Autotools isn't a native Windows
+toolchain — and fails fast with a message pointing at MSYS2/WSL instead of failing partway through.
+
+**Cross-compiling a git dependency:** pass `--target <zig-triple>` (e.g. `x86_64-windows-gnu`,
+`aarch64-linux-gnu`) to build the dependency itself for a different target than the host, the same
+triple `zang build --target` takes:
+
+```
+zang add-c --git https://github.com/example/mylib --target aarch64-linux-gnu
+zang build --target aarch64-linux-gnu
+```
+
+The triple is baked into the generated compiler wrapper scripts as a fixed `-target` argument (so
+every compile/link the build system runs cross-compiles automatically — the archiver wrappers don't
+get it, since `zig ar` operates on already-compiled objects and doesn't take a target). The `cmake`
+recipe also sets `CMAKE_SYSTEM_NAME`/`CMAKE_SYSTEM_PROCESSOR` so CMake treats it as a genuine
+cross-compile; the `configure` recipe passes `--host=<gnu-triple>` via a small built-in table mapping
+common zig triples to their GNU Autoconf equivalents (an unmapped target is a clear error, not a
+silently wrong guess). `--target` only applies with `--git`, and is meaningless (and rejected) with
+`--build plain`, since nothing gets compiled either way. Remember to pass the same triple to
+`zang build --target` afterwards — this only cross-compiles the dependency, not the extension.
 
 An inferred name is more likely than a hand-picked one to not match the repo's actual library
 output (e.g. a repo named `foo` whose `CMakeLists.txt` says `project(foobar)` installs

@@ -812,7 +812,7 @@ def test_add_c_git_builds_and_registers_dependency(tmp_path, monkeypatch) -> Non
 
     calls = []
 
-    def fake_fetch_and_build(project, url, rev, build, clone_dir, install_dir):
+    def fake_fetch_and_build(project, url, rev, build, clone_dir, install_dir, target=None):
         calls.append((url, rev, build))
         return result
 
@@ -907,7 +907,7 @@ def test_add_c_git_plain_build_recipe(tmp_path, monkeypatch) -> None:
     monkeypatch.chdir(tmp_path)
     result = _fake_git_result(tmp_path, name="headeronly", with_lib=False, build_recipe="plain")
 
-    def fake_fetch_and_build(project, url, rev, build, clone_dir, install_dir):
+    def fake_fetch_and_build(project, url, rev, build, clone_dir, install_dir, target=None):
         assert build == "plain"
         return result
 
@@ -921,6 +921,41 @@ def test_add_c_git_plain_build_recipe(tmp_path, monkeypatch) -> None:
     assert dep is not None
     assert dep.lib is None
     assert dep.source.build == "plain"
+
+
+def test_add_c_git_target_passed_through_and_note_printed(tmp_path, monkeypatch) -> None:
+    _make_project(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    result = _fake_git_result(tmp_path, name="mylib")
+
+    calls = []
+
+    def fake_fetch_and_build(project, url, rev, build, clone_dir, install_dir, target=None):
+        calls.append(target)
+        return result
+
+    monkeypatch.setattr(gitdep, "fetch_and_build", fake_fetch_and_build)
+
+    cmd_result = runner.invoke(
+        app,
+        ["add-c", "--git", "https://example.com/mylib", "--target", "x86_64-windows-gnu"],
+    )
+    assert cmd_result.exit_code == 0, cmd_result.output
+    assert calls == ["x86_64-windows-gnu"]
+    normalized_output = " ".join(cmd_result.output.split())
+    assert "zang build --target x86_64-windows-gnu" in normalized_output
+
+
+def test_add_c_target_without_git_errors(tmp_path, monkeypatch) -> None:
+    _make_project(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    src_include, _ = _fake_c_dep(tmp_path, name="zlib", with_lib=False)
+
+    result = runner.invoke(
+        app,
+        ["add-c", "zlib", "--include", str(src_include), "--target", "x86_64-windows-gnu"],
+    )
+    assert result.exit_code != 0
 
 
 def test_add_c_git_and_include_mutually_exclusive(tmp_path, monkeypatch) -> None:
@@ -973,7 +1008,7 @@ def test_add_c_git_build_failure_reports_error(tmp_path, monkeypatch) -> None:
     _make_project(tmp_path)
     monkeypatch.chdir(tmp_path)
 
-    def boom(project, url, rev, build, clone_dir, install_dir):
+    def boom(project, url, rev, build, clone_dir, install_dir, target=None):
         raise RuntimeError("git clone failed")
 
     monkeypatch.setattr(gitdep, "fetch_and_build", boom)

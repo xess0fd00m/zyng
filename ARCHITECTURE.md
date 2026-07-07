@@ -192,32 +192,49 @@ zang add-c [NAME] --conan <ref> [--conan-option OPT]... [--library LIB]...
     -> project.update_c_dependencies() appends [[tool.zang.c-dependencies]]
        with source = { kind = "conan", ref = ..., options = [...] }
 
-zang add-c [NAME] --git URL [--rev REV] [--build cmake|configure|plain] [--library LIB]...
+zang add-c [NAME] --git URL [--rev REV] [--build cmake|configure|plain] [--target TRIPLE] [--library LIB]...
     -> NAME inferred from URL's last path segment if omitted (trailing .git
        stripped, e.g. "libdbf" from ".../quentindemetz/libdbf"); --name NAME
        is an explicit override
-    -> gitdep.fetch_and_build(project, url, rev, build, ...):
+    -> gitdep.fetch_and_build(project, url, rev, build, ..., target=TRIPLE):
          git clone URL, `git checkout REV` if given
          --build omitted: auto-detected by probing the clone --
            CMakeLists.txt present -> cmake; else configure/configure.ac/
            configure.in present -> configure; else plain
+         --build configure on Windows (explicit or auto-detected): rejected
+           with a clear error pointing at MSYS2/WSL (GNU Autotools isn't a
+           native Windows toolchain) instead of failing partway through
          --build cmake: fails fast if there's no CMakeLists.txt
            (suggests --build configure/plain instead of a raw CMake error),
-           else generates zigcc/zigcxx/zigar wrapper scripts (POSIX shell,
-           `exec <ziglang_python invocation> -m ziglang <tool> "$@"` --
-           CMAKE_<LANG>_COMPILER must be a single executable, hence the
-           wrapper), then `cmake -S -B -DCMAKE_C_COMPILER=... -DCMAKE_AR=...`,
+           else generates zigcc/zigcxx wrapper scripts for the compilers (POSIX
+           shell `exec <ziglang_python invocation> -m ziglang <tool> [-target
+           TRIPLE] "$@"` on Linux/macOS; a `.bat` file with `%*`/`%errorlevel%`
+           on Windows -- CMAKE_<LANG>_COMPILER must be a single executable,
+           hence the wrapper either way) plus a separate zigar wrapper *without*
+           `-target` (zig ar packs already-compiled objects and doesn't accept
+           a target triple), then `cmake -S -B -DCMAKE_C_COMPILER=...
+           -DCMAKE_AR=...` (plus `-DCMAKE_SYSTEM_NAME=`/`-DCMAKE_SYSTEM_PROCESSOR=`
+           when `--target` is given, so CMake treats it as a genuine
+           cross-compile and skips TRY_RUN checks; plus `-G Ninja` on Windows,
+           since the default generator expects an MSVC-flavoured compiler),
            `cmake --build`, `cmake --install` to a scratch prefix
          --build configure: bootstraps `configure` via `autoreconf -fi` first
            if only `configure.ac`/`configure.in` exists (a raw git checkout
-           usually hasn't run autotools yet; a released tarball usually has),
-           generates zigcc/zigcxx/zigar/zigranlib wrapper scripts (Autotools'
+           usually hasn't run autotools yet; a released tarball usually has;
+           its output is captured and re-printed rather than streamed live, so
+           a one-line hint can be appended when the failure mentions
+           `intltool` by name), generates zigcc/zigcxx wrapper scripts plus
+           separate zigar/zigranlib wrappers without `-target` (Autotools'
            static-archive convention needs RANLIB separately from AR -- `zig`
            exposes it as `python -m ziglang ranlib`), then
            `./configure --prefix=... --enable-static --disable-shared
-           CC=... CXX=... AR=... RANLIB=...`, `make`, `make install`
+           CC=... CXX=... AR=... RANLIB=... [--host=GNU-TRIPLE]`, `make`,
+           `make install` (`--host=` only when `--target` is given, translated
+           from the zig triple via a small explicit table -- an unmapped
+           target is a clear error, not a silently wrong guess)
          --build plain: no build step, expects the checkout to already ship
-           include/ and lib/ at its root
+           include/ and lib/ at its root (--target is meaningless here since
+           nothing gets compiled -- rejected as an error)
     -> copies resolved include/lib dir(s) into include/<name>, lib/<name>
     -> project.update_c_dependencies() appends [[tool.zang.c-dependencies]]
        with source = { kind = "git", url = ..., rev = ..., build = <recipe actually used> }
@@ -255,27 +272,88 @@ that project's own venv), so the wrapper wraps it in `uv run --project <root>
 --no-sync python -m ziglang <tool>`; the shared case already resolves to an
 absolute interpreter path, embedded directly.
 
-Linux/macOS only for now: Windows needs a `.bat`-equivalent wrapper (batch
-files can't `exec`, and CMake generator selection differs), tracked as
-follow-up rather than blocking this first pass. `--library` still has to be
-supplied (or defaults to `<name>`, same heuristic as the local-directory path)
-for the git backend -- unlike Conan, neither a raw CMake install nor a raw
-`make install` reports linker names, so there is no `cpp_info` equivalent to
-read them from. That default is more likely to be wrong now that `<name>` is
-often *inferred* from the URL rather than chosen by the caller to match the
-project's actual library output (e.g. a repo named `foo` whose `CMakeLists.txt`
-declares `project(foobar)` installs `libfoobar.a`, not `libfoo.a`) -- the
-printed note when no `--library` is given is the mitigation, not a fix; supply
-`--library` explicitly whenever the two names might not match.
+`--build cmake` works natively on Windows (`.bat` wrapper + forced `Ninja`
+generator, see above); `--build configure` doesn't and says so up front rather
+than failing confusingly partway through -- GNU Autotools (autoreconf/
+configure/make) isn't a native Windows toolchain, and shimming that
+realistically means depending on MSYS2 or WSL, which undercuts zig's
+zero-system-toolchain pitch. Only hermetic unit tests exercise the Windows
+`cmake` path (wrapper-script content, cmake args, forced generator) -- there's
+no Windows host in this project's dev/CI loop to run it against for real; the
+cross-compile path (see below), by contrast, *is* verified for real, since it
+runs entirely on a Linux/macOS host.
+
+`--library` still has to be supplied (or defaults to `<name>`, same heuristic
+as the local-directory path) for the git backend -- unlike Conan, neither a
+raw CMake install nor a raw `make install` reports linker names, so there is
+no `cpp_info` equivalent to read them from. That default is more likely to be
+wrong now that `<name>` is often *inferred* from the URL rather than chosen by
+the caller to match the project's actual library output (e.g. a repo named
+`foo` whose `CMakeLists.txt` declares `project(foobar)` installs `libfoobar.a`,
+not `libfoo.a`) -- the printed note when no `--library` is given is the
+mitigation, not a fix; supply `--library` explicitly whenever the two names
+might not match.
 
 The `configure` recipe's `autoreconf -fi` bootstrap only goes as far as
 `autoreconf` itself needs -- verified against a real-world repro (a project
 whose `configure.ac` calls the largely obsolete `AC_PROG_INTLTOOL`, requiring
 `intltool` to be installed): `autoreconf` fails there with its own clear
-`undefined or overquoted macro` error. That's a constraint of the project
-being built, not something this recipe can paper over; it's judged by whether
-it handles a project that ships a working `configure` or bootstraps cleanly
-with just autoconf/automake/libtool on PATH, which covers the common case.
+`undefined or overquoted macro` error, now with a one-line hint appended
+identifying `intltool` by name when the captured output mentions it (a plain
+string match on autoreconf's own output, not a curated list of every tool that
+could go missing -- it only ever fires for the case it was built for). That's
+a constraint of the project being built, not something this recipe can paper
+over; it's judged by whether it handles a project that ships a working
+`configure` or bootstraps cleanly with just autoconf/automake/libtool on PATH,
+which covers the common case.
+
+## Cross-compiling a git dependency (`--target`)
+
+`zang build --target <triple>` already cross-compiles the Cython extension
+itself (zig is a cross-compiler by construction -- `builder.zig_env` just
+appends `-target <triple>` to `CC`/`CXX`/`LDSHARED`). But a C dependency
+vendored via `add-c --git` used to always be built for the host, regardless of
+what `--target` a later `zang build` used -- linking a host-built static
+library into a cross-compiled extension fails with a mismatched object format.
+`add-c --git --target <triple>` closes that gap for the git backend
+specifically (Conan cross-compilation would need a real Conan cross-build
+profile, a materially bigger design piece, and remains host-only):
+
+- The triple is baked directly into the generated **compiler** wrapper
+  scripts (`zigcc`/`zigcxx`) as a fixed `-target <triple>` argument ahead of
+  the passed-through args -- every invocation the build system makes through
+  them cross-compiles automatically, with no per-build-system flag needed for
+  that part. The **archiver** wrappers (`zigar`/`zigranlib`) are written
+  separately, without the target -- `zig ar` operates on already-compiled
+  objects and rejects `-target` outright (verified: passing it made `zig ar`
+  print its own usage/help instead of running, which broke the `cmake`
+  recipe's archive step until this was split out).
+- `cmake` recipe: also sets `CMAKE_SYSTEM_NAME`/`CMAKE_SYSTEM_PROCESSOR`,
+  derived from the triple's OS/arch components -- this is what puts CMake in
+  genuine cross-compiling mode (`CMAKE_CROSSCOMPILING=TRUE`), skipping
+  `TRY_RUN` checks that would otherwise try to execute a target-arch binary on
+  the host.
+- `configure` recipe: passes `--host=<gnu-triple>`, autotools' standard
+  cross-compile flag. zig's `<arch>-<os>-<abi>` triples don't match GNU
+  Autoconf's `<arch>-<vendor>-<os>[-<abi>]` convention, so this goes through a
+  small explicit table (`_AUTOCONF_HOST_TRIPLES`) covering the common targets
+  (`x86_64-windows-gnu` -> `x86_64-w64-mingw32`, etc.) rather than attempting a
+  general zig-triple -> GNU-triple translator; a target outside the table is a
+  clear "don't know the --host triple for X" error, not a silently wrong guess
+  that fails deep inside `config.sub`.
+- `--target` + `--build plain` is a clear error (nothing gets compiled, so a
+  target is meaningless) rather than a silently ignored flag.
+- `add-c` doesn't validate that `--target` matches whatever `zang build
+  --target` is later invoked with -- it just prints a note reminding the
+  caller to pass the same triple there too. No `[tool.zang]` bookkeeping
+  tracks which triple a dependency was built for.
+
+Verified for real (not just hermetic unit tests): a real local CMake project
+and a real minimal Autotools project, each cross-compiled from this x86_64
+Linux dev host to `aarch64-linux-gnu` via `add-c --git --target
+aarch64-linux-gnu` (both `--build cmake` and `--build configure`), with the
+resulting `.a`'s object file confirmed via `file` to be genuine `ELF 64-bit ...
+ARM aarch64` code, not host x86_64.
 
 ## Header stub generation (`stubgen.py`, `zang gen-stubs`)
 

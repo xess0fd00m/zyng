@@ -43,6 +43,33 @@ err_console = Console(stderr=True)
 
 _NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_-]*$")
 
+_GENERIC_INCLUDE_DIRNAMES = {"include", "includes", "headers", "header", "hdr", "inc"}
+
+
+def _name_from_git_url(url: str) -> str:
+    """Infer a dependency name from a git URL's last path segment, e.g. 'libdbf' from '.../quentindemetz/libdbf'."""
+    trimmed = url.rstrip("/")
+    if trimmed.endswith(".git"):
+        trimmed = trimmed[: -len(".git")]
+    return trimmed.rsplit("/", 1)[-1]
+
+
+def _name_from_conan_ref(ref: str) -> str:
+    """Infer a dependency name from a Conan reference's package part, e.g. 'fmt' from 'fmt/10.2.1'."""
+    return ref.split("/", 1)[0]
+
+
+def _name_from_include_dir(include: Path) -> str:
+    """Infer a dependency name from a local include directory.
+
+    A generic directory name (include/, headers/, ...) carries no identity of
+    its own -- fall back to the parent directory's name in that case (e.g.
+    '.../zlib/include' -> 'zlib').
+    """
+    if include.name.lower() in _GENERIC_INCLUDE_DIRNAMES and include.parent.name:
+        return include.parent.name
+    return include.name
+
 
 @app.callback(invoke_without_command=True)
 def _main(ctx: typer.Context) -> None:
@@ -217,7 +244,16 @@ def remove(
 
 @app.command("add-c")
 def add_c(
-    name: str = typer.Argument(..., help="Name for this C/C++ dependency."),
+    name: Optional[str] = typer.Argument(
+        None,
+        help="Name for this C/C++ dependency. Inferred from --git/--conan/--include when "
+        "omitted -- override with --name instead of passing it positionally.",
+    ),
+    name_opt: Optional[str] = typer.Option(
+        None,
+        "--name",
+        help="Explicit name override, same effect as the positional NAME. Pass one or the other, not both.",
+    ),
     include: Optional[Path] = typer.Option(
         None,
         "--include",
@@ -258,12 +294,13 @@ def add_c(
         "--rev",
         help="Branch/tag/commit to check out (only with --git). Defaults to the repo's default branch.",
     ),
-    git_build: str = typer.Option(
-        "cmake",
+    git_build: Optional[str] = typer.Option(
+        None,
         "--build",
         help="Build recipe for --git: 'cmake', 'configure' (Autotools; bootstraps via "
         "autoreconf if needed), or 'plain' (no build step -- repo already ships "
-        "include/ and lib/ at its root).",
+        "include/ and lib/ at its root). Auto-detected from the clone's contents "
+        "when omitted.",
     ),
     force: bool = typer.Option(
         False,
@@ -274,19 +311,12 @@ def add_c(
     """Vendor a C/C++ dependency (local directory, a Conan package, or a git checkout) and register it."""
     project = _load_project()
 
-    if not _NAME_RE.match(name):
+    if name is not None and name_opt is not None:
         err_console.print(
-            f"[bold red]Error:[/] {escape(repr(name))} is not a valid dependency name "
-            "(use letters, digits, '_' or '-', starting with a letter or '_')."
+            "[bold red]Error:[/] pass the dependency name either positionally or via --name, not both."
         )
         raise typer.Exit(1)
-
-    if project.find_c_dependency(name) is not None and not force:
-        err_console.print(
-            f"[bold red]Error:[/] a C dependency named [cyan]{name}[/] already exists. "
-            f"Use --force, or 'zang remove-c {name}' first."
-        )
-        raise typer.Exit(1)
+    explicit_name = name if name is not None else name_opt
 
     sources_given = sum(x is not None for x in (conan_ref, git_url, include))
     if conan_ref is not None and git_url is not None:
@@ -309,10 +339,31 @@ def add_c(
     if git_url is None and git_rev is not None:
         err_console.print("[bold red]Error:[/] --rev only applies with --git.")
         raise typer.Exit(1)
-    if git_url is not None and git_build not in gitdep.BUILD_RECIPES:
+    if git_url is None and git_build is not None:
+        err_console.print("[bold red]Error:[/] --build only applies with --git.")
+        raise typer.Exit(1)
+
+    if explicit_name is not None:
+        name = explicit_name
+    elif git_url is not None:
+        name = _name_from_git_url(git_url)
+    elif conan_ref is not None:
+        name = _name_from_conan_ref(conan_ref)
+    else:
+        name = _name_from_include_dir(include)
+
+    if not _NAME_RE.match(name):
         err_console.print(
-            f"[bold red]Error:[/] unknown --build recipe {git_build!r}; expected one of "
-            f"{gitdep.BUILD_RECIPES}."
+            f"[bold red]Error:[/] {escape(repr(name))} is not a valid dependency name "
+            "(use letters, digits, '_' or '-', starting with a letter or '_'); "
+            f"pass --name to override{' the inferred value' if explicit_name is None else ''}."
+        )
+        raise typer.Exit(1)
+
+    if project.find_c_dependency(name) is not None and not force:
+        err_console.print(
+            f"[bold red]Error:[/] a C dependency named [cyan]{name}[/] already exists. "
+            f"Use --force, --name to pick a different name, or 'zang remove-c {name}' first."
         )
         raise typer.Exit(1)
 
@@ -373,7 +424,7 @@ def add_c(
             if result.include is None:
                 err_console.print(
                     f"[bold red]Error:[/] no include/ directory found for [cyan]{git_url}[/] "
-                    f"(--build {git_build}); nothing to vendor."
+                    f"(--build {result.build_recipe}); nothing to vendor."
                 )
                 raise typer.Exit(1)
 
@@ -403,7 +454,9 @@ def add_c(
             )
         else:
             libraries = []
-        source = CDependencySource(kind="git", url=git_url, rev=git_rev, build=git_build)
+        if git_build is None:
+            console.print(f"[yellow]note:[/] no --build given; auto-detected '{result.build_recipe}'.")
+        source = CDependencySource(kind="git", url=git_url, rev=git_rev, build=result.build_recipe)
 
     else:
         has_lib = lib is not None

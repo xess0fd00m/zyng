@@ -78,7 +78,7 @@ extension module.
 | `zang build` | Cythonize and compile the extension(s) in place using zig. | `--release` (`-O3`), `--target <zig-triple>` |
 | `zang add <pkgs...>` | Add Python dependency(ies) (`uv add`). | `--dev` |
 | `zang remove <pkgs...>` | Remove Python dependency(ies) (`uv remove`). | `--dev` |
-| `zang add-c <name>` | Vendor a C/C++ dependency into the project: a local include (and optionally lib) dir, a Conan package, or a git repo built with zig; also generates a `.pxd`. | `--include`, `--lib`, `--library`, `--conan`, `--conan-option`, `--git`, `--rev`, `--build`, `--force` |
+| `zang add-c [name]` | Vendor a C/C++ dependency into the project: a local include (and optionally lib) dir, a Conan package, or a git repo built with zig; also generates a `.pxd`. `name` is inferred from `--git`/`--conan`/`--include` when omitted. | `--name`, `--include`, `--lib`, `--library`, `--conan`, `--conan-option`, `--git`, `--rev`, `--build`, `--force` |
 | `zang remove-c <name>` | Remove a registered C/C++ dependency and its copied files (including any generated `.pxd`). | `--keep-files` |
 | `zang gen-stubs <name>` | (Re)generate a Cython `.pxd` for a registered C dependency's headers. | `--header` |
 | `zang run -- <cmd...>` | Run a command inside the project venv (`uv run`). | — |
@@ -153,43 +153,51 @@ The triple is appended as `-target <triple>` to the zig `CC`, `CXX`, and `LDSHAR
 ## C/C++ dependencies
 
 `zang add-c` vendors a C/C++ dependency into `include/<name>`/`lib/<name>` and registers it in
-`pyproject.toml`, from any of three sources:
+`pyproject.toml`, from any of three sources. `name` is optional — omit it and it's inferred from
+the source (a git URL's last path segment, a Conan ref's package part, or a local include dir's own
+name); pass `--name` to override the inferred value, or as an alternative to typing it positionally.
 
 **A local directory** you already have headers (and optionally a prebuilt library) in:
 
 ```
-zang add-c zlib --include /path/to/zlib/include --lib /path/to/zlib/lib --library z
+zang add-c --include /path/to/zlib/include --lib /path/to/zlib/lib --library z
 zang build
 ```
+
+`zlib` is inferred from the parent of `include/` here (a directory literally named `include`,
+`headers`, etc. carries no identity of its own, so the parent directory's name is used instead).
 
 **A [Conan](https://conan.io) package**, resolved and installed by reference:
 
 ```
-zang add-c fmt --conan fmt/10.2.1
-zang add-c zlib --conan zlib/1.3.1 --conan-option shared=False
+zang add-c --conan fmt/10.2.1
+zang add-c --conan zlib/1.3.1 --conan-option shared=False
 zang build
 ```
 
-Conan's own `cpp_info` for the package supplies the linker library names automatically; pass
-`--library` to override them. Only the requested package's own headers/libraries are vendored — a
-package with transitive Conan dependencies needs each of those added with its own `add-c --conan`
-call.
+Names are inferred as `fmt`/`zlib` here. Conan's own `cpp_info` for the package supplies the linker
+library names automatically; pass `--library` to override them. Only the requested package's own
+headers/libraries are vendored — a package with transitive Conan dependencies needs each of those
+added with its own `add-c --conan` call.
 
 **A git repository**, cloned and built with zig as the compiler — no system gcc/clang/MSVC, same
 guarantee as the Cython extension itself:
 
 ```
-zang add-c mylib --git https://github.com/example/mylib --rev v1.2.3
-zang add-c oldlib --git https://github.com/example/oldlib --build configure
-zang add-c headeronly --git https://github.com/example/headeronly --build plain
+zang add-c --git https://github.com/example/mylib --rev v1.2.3
+zang add-c --git https://github.com/example/oldlib --build configure
+zang add-c --git https://github.com/example/headeronly --build plain
 zang build
 ```
 
-`--build cmake` (the default) configures, builds, and installs the repo with CMake, pointed at zig
-via generated compiler wrapper scripts; if there's no `CMakeLists.txt`, this fails fast with a
-message suggesting `--build configure`/`--build plain` rather than a raw CMake error. `--build
-configure` does the same for GNU Autotools projects — it runs `./configure` (bootstrapping it
-first via `autoreconf -fi` if the repo only ships `configure.ac`/`configure.in`, which needs
+`mylib`/`oldlib`/`headeronly` are inferred from each URL here. `--build`, too, is optional and
+auto-detected by probing the clone: `CMakeLists.txt` present → `cmake`; else
+`configure`/`configure.ac`/`configure.in` present → `configure`; else `plain`. Passing `--build`
+explicitly skips detection. `--build cmake` configures, builds, and installs the repo with CMake,
+pointed at zig via generated compiler wrapper scripts; if there's no `CMakeLists.txt`, this fails
+fast with a message suggesting `--build configure`/`--build plain` rather than a raw CMake error.
+`--build configure` does the same for GNU Autotools projects — it runs `./configure` (bootstrapping
+it first via `autoreconf -fi` if the repo only ships `configure.ac`/`configure.in`, which needs
 `autoreconf` on PATH), then `make`, then `make install`; a project whose own `configure.ac` needs
 further tooling (e.g. the legacy `intltool`) will still fail, with autoreconf's own error naming
 what's missing — that's a constraint of the project being built, not something this recipe papers
@@ -198,10 +206,15 @@ over. `--build plain` skips the build step entirely and expects the repo to alre
 omit it for the repo's default branch. Linux/macOS only for now — the `cmake`/`configure` recipes'
 wrapper-script wiring needs a Windows equivalent (tracked separately).
 
+An inferred name is more likely than a hand-picked one to not match the repo's actual library
+output (e.g. a repo named `foo` whose `CMakeLists.txt` says `project(foobar)` installs
+`libfoobar.a`) — `add-c` prints a note and assumes `--library <name>` when `--library` is omitted,
+but double check it against the real build output for a git dependency before trusting it.
+
 `--include`/`--lib`, `--conan`[`-option`], and `--git`[`--rev`/`--build`] are all mutually exclusive
-per dependency. Header-only dependencies can omit `--lib` (local), naturally have no `lib/` output
-(Conan), or use `--build plain` with no `lib/` in the repo (git). Remove any kind with `zang
-remove-c <name>`.
+per dependency, and so are the positional `name` and `--name`. Header-only dependencies can omit
+`--lib` (local), naturally have no `lib/` output (Conan), or use `--build plain` with no `lib/` in
+the repo (git). Remove any kind with `zang remove-c <name>`.
 
 `add-c` also generates `include/zlib/zlib.pxd` from the vendored headers (via
 [autopxd2](https://pypi.org/project/autopxd2/) — install it with `uv tool install autopxd2`), so

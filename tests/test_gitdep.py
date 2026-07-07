@@ -328,3 +328,73 @@ def test_fetch_and_build_rejects_unknown_build_recipe(monkeypatch, tmp_path: Pat
         gitdep.fetch_and_build(
             project, "https://example.com/mylib", None, "bogus", tmp_path / "clone", tmp_path / "install"
         )
+
+
+def test_fetch_and_build_auto_detects_cmake(monkeypatch, tmp_path: Path) -> None:
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(builder, "ziglang_python", lambda vendor_zig: "/fake/python")
+
+    def fake_run(argv, cwd=None, check=True):
+        argv = [str(a) for a in argv]
+        if argv[:2] == ["git", "clone"]:
+            clone_dir = Path(argv[3])
+            clone_dir.mkdir(parents=True)
+            (clone_dir / "CMakeLists.txt").write_text("")
+        elif argv[0] == "cmake" and argv[1] == "--install":
+            install_dir = tmp_path / "install"
+            (install_dir / "include").mkdir(parents=True)
+            (install_dir / "lib").mkdir(parents=True)
+        return subprocess.CompletedProcess(argv, 0)
+
+    monkeypatch.setattr(gitdep.subprocess, "run", fake_run)
+
+    project = _project(tmp_path)
+    result = gitdep.fetch_and_build(
+        project, "https://example.com/mylib", None, None, tmp_path / "clone", tmp_path / "install"
+    )
+    assert result.build_recipe == "cmake"
+    assert result.include == tmp_path / "install" / "include"
+
+
+def test_fetch_and_build_auto_detects_configure(monkeypatch, tmp_path: Path) -> None:
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(builder, "ziglang_python", lambda vendor_zig: "/fake/python")
+
+    def fake_run(argv, cwd=None, check=True):
+        argv = [str(a) for a in argv]
+        if argv[:2] == ["git", "clone"]:
+            clone_dir = Path(argv[3])
+            clone_dir.mkdir(parents=True)
+            (clone_dir / "configure").write_text("#!/bin/sh\n")
+        elif argv[:2] == ["make", "install"]:
+            install_dir = tmp_path / "install"
+            (install_dir / "include").mkdir(parents=True)
+        return subprocess.CompletedProcess(argv, 0)
+
+    monkeypatch.setattr(gitdep.subprocess, "run", fake_run)
+
+    project = _project(tmp_path)
+    result = gitdep.fetch_and_build(
+        project, "https://example.com/mylib", None, None, tmp_path / "clone", tmp_path / "install"
+    )
+    assert result.build_recipe == "configure"
+
+
+def test_fetch_and_build_auto_detects_plain(monkeypatch, tmp_path: Path) -> None:
+    monkeypatch.setattr(sys, "platform", "linux")
+
+    def fake_run(argv, cwd=None, check=True):
+        argv = [str(a) for a in argv]
+        if argv[:2] == ["git", "clone"]:
+            clone_dir = Path(argv[3])
+            (clone_dir / "include").mkdir(parents=True)
+        return subprocess.CompletedProcess(argv, 0)
+
+    monkeypatch.setattr(gitdep.subprocess, "run", fake_run)
+
+    project = _project(tmp_path)
+    result = gitdep.fetch_and_build(
+        project, "https://example.com/headeronly", None, None, tmp_path / "clone", tmp_path / "install"
+    )
+    assert result.build_recipe == "plain"
+    assert result.include == tmp_path / "clone" / "include"

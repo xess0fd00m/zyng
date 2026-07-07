@@ -292,34 +292,7 @@ def test_build_configure_bootstraps_via_autoreconf_when_missing(
     assert calls[1] == ["autoreconf", "-fi"]
 
 
-def test_build_configure_autoreconf_failure_hints_at_intltool(
-    monkeypatch, tmp_path: Path, capsys
-) -> None:
-    monkeypatch.setattr(sys, "platform", "linux")
-
-    def fake_run(argv, cwd=None, check=True, **kwargs):
-        argv = [str(a) for a in argv]
-        if argv[:2] == ["git", "clone"]:
-            clone_dir = Path(argv[3])
-            clone_dir.mkdir(parents=True)
-            (clone_dir / "configure.ac").write_text("")
-        elif argv[:1] == ["autoreconf"]:
-            raise subprocess.CalledProcessError(
-                1, argv, output="configure.ac:8: error: undefined or overquoted macro: AC_PROG_INTLTOOL\n"
-            )
-        return subprocess.CompletedProcess(argv, 0)
-
-    monkeypatch.setattr(gitdep.subprocess, "run", fake_run)
-
-    project = _project(tmp_path)
-    with pytest.raises(RuntimeError, match="intltool"):
-        gitdep.fetch_and_build(
-            project, "https://example.com/mylib", None, "configure", tmp_path / "clone", tmp_path / "install"
-        )
-    assert "AC_PROG_INTLTOOL" in capsys.readouterr().out
-
-
-def test_build_configure_autoreconf_failure_without_intltool_has_no_hint(
+def test_build_configure_autoreconf_failure_suggests_manual_build(
     monkeypatch, tmp_path: Path
 ) -> None:
     monkeypatch.setattr(sys, "platform", "linux")
@@ -331,17 +304,39 @@ def test_build_configure_autoreconf_failure_without_intltool_has_no_hint(
             clone_dir.mkdir(parents=True)
             (clone_dir / "configure.ac").write_text("")
         elif argv[:1] == ["autoreconf"]:
-            raise subprocess.CalledProcessError(1, argv, output="some other unrelated failure\n")
+            raise subprocess.CalledProcessError(1, argv)
         return subprocess.CompletedProcess(argv, 0)
 
     monkeypatch.setattr(gitdep.subprocess, "run", fake_run)
 
     project = _project(tmp_path)
-    with pytest.raises(RuntimeError) as excinfo:
+    with pytest.raises(RuntimeError, match="add-c --include DIR --lib DIR"):
         gitdep.fetch_and_build(
             project, "https://example.com/mylib", None, "configure", tmp_path / "clone", tmp_path / "install"
         )
-    assert "intltool" not in str(excinfo.value)
+
+
+def test_build_configure_make_failure_suggests_manual_build(monkeypatch, tmp_path: Path) -> None:
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(builder, "ziglang_python", lambda vendor_zig: "/fake/python")
+
+    def fake_run(argv, cwd=None, check=True, **kwargs):
+        argv = [str(a) for a in argv]
+        if argv[:2] == ["git", "clone"]:
+            clone_dir = Path(argv[3])
+            clone_dir.mkdir(parents=True)
+            (clone_dir / "configure").write_text("#!/bin/sh\n")
+        elif argv[:1] == ["make"] and len(argv) == 1:
+            raise subprocess.CalledProcessError(2, argv)
+        return subprocess.CompletedProcess(argv, 0)
+
+    monkeypatch.setattr(gitdep.subprocess, "run", fake_run)
+
+    project = _project(tmp_path)
+    with pytest.raises(RuntimeError, match="add-c --include DIR --lib DIR"):
+        gitdep.fetch_and_build(
+            project, "https://example.com/mylib", None, "configure", tmp_path / "clone", tmp_path / "install"
+        )
 
 
 def test_build_configure_raises_clear_error_when_not_autotools(

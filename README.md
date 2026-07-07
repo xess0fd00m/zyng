@@ -198,13 +198,15 @@ pointed at zig via generated compiler wrapper scripts; if there's no `CMakeLists
 fast with a message suggesting `--build configure`/`--build plain` rather than a raw CMake error.
 `--build configure` does the same for GNU Autotools projects — it runs `./configure` (bootstrapping
 it first via `autoreconf -fi` if the repo only ships `configure.ac`/`configure.in`, which needs
-`autoreconf` on PATH), then `make`, then `make install`; a project whose own `configure.ac` needs
-further tooling (e.g. the legacy `intltool`) will still fail, with autoreconf's own error naming
-what's missing, plus a one-line hint calling out `intltool` by name if that's what the error
-mentions — that's a constraint of the project being built, not something this recipe papers over.
-`--build plain` skips the build step entirely and expects the repo to already ship `include/`/`lib/`
-at its root (e.g. a header-only library). `--rev` checks out a branch/tag/commit; omit it for the
-repo's default branch.
+`autoreconf` on PATH), then `make`, then `make install`. A project whose own `configure.ac` needs
+further tooling, a newer/older toolchain than what's installed, or outright patching (real-world
+repro: a project needing `intltool`, then — even after installing that — a gettext macro modern GNU
+gettext no longer ships at all) will still fail there, with autoreconf's/configure's/make's own error
+plus a generic suggestion: build it manually outside zang and vendor the result with `zang add-c
+--include DIR --lib DIR` instead. That's a constraint of the project being built, not something this
+recipe tries to diagnose case by case. `--build plain` skips the build step entirely and expects the
+repo to already ship `include/`/`lib/` at its root (e.g. a header-only library). `--rev` checks out a
+branch/tag/commit; omit it for the repo's default branch.
 
 **Windows:** `--build cmake` works natively (a generated `.bat` wrapper instead of a POSIX shell
 script, and CMake's generator forced to `Ninja` since zig cc/ar don't speak the default generator's

@@ -220,18 +220,18 @@ zang add-c [NAME] --git URL [--rev REV] [--build cmake|configure|plain] [--targe
            `cmake --build`, `cmake --install` to a scratch prefix
          --build configure: bootstraps `configure` via `autoreconf -fi` first
            if only `configure.ac`/`configure.in` exists (a raw git checkout
-           usually hasn't run autotools yet; a released tarball usually has;
-           its output is captured and re-printed rather than streamed live, so
-           a one-line hint can be appended when the failure mentions
-           `intltool` by name), generates zigcc/zigcxx wrapper scripts plus
-           separate zigar/zigranlib wrappers without `-target` (Autotools'
-           static-archive convention needs RANLIB separately from AR -- `zig`
-           exposes it as `python -m ziglang ranlib`), then
-           `./configure --prefix=... --enable-static --disable-shared
-           CC=... CXX=... AR=... RANLIB=... [--host=GNU-TRIPLE]`, `make`,
-           `make install` (`--host=` only when `--target` is given, translated
-           from the zig triple via a small explicit table -- an unmapped
-           target is a clear error, not a silently wrong guess)
+           usually hasn't run autotools yet; a released tarball usually has),
+           generates zigcc/zigcxx wrapper scripts plus separate zigar/zigranlib
+           wrappers without `-target` (Autotools' static-archive convention
+           needs RANLIB separately from AR -- `zig` exposes it as `python -m
+           ziglang ranlib`), then `./configure --prefix=... --enable-static
+           --disable-shared CC=... CXX=... AR=... RANLIB=...
+           [--host=GNU-TRIPLE]`, `make`, `make install` (`--host=` only when
+           `--target` is given, translated from the zig triple via a small
+           explicit table -- an unmapped target is a clear error, not a
+           silently wrong guess); any failure in these bootstrap/build steps
+           gets a generic "build it manually and vendor with add-c --include/
+           --lib instead" suggestion appended (see `_MANUAL_BUILD_HINT`)
          --build plain: no build step, expects the checkout to already ship
            include/ and lib/ at its root (--target is meaningless here since
            nothing gets compiled -- rejected as an error)
@@ -295,17 +295,22 @@ mitigation, not a fix; supply `--library` explicitly whenever the two names
 might not match.
 
 The `configure` recipe's `autoreconf -fi` bootstrap only goes as far as
-`autoreconf` itself needs -- verified against a real-world repro (a project
-whose `configure.ac` calls the largely obsolete `AC_PROG_INTLTOOL`, requiring
-`intltool` to be installed): `autoreconf` fails there with its own clear
-`undefined or overquoted macro` error, now with a one-line hint appended
-identifying `intltool` by name when the captured output mentions it (a plain
-string match on autoreconf's own output, not a curated list of every tool that
-could go missing -- it only ever fires for the case it was built for). That's
-a constraint of the project being built, not something this recipe can paper
-over; it's judged by whether it handles a project that ships a working
-`configure` or bootstraps cleanly with just autoconf/automake/libtool on PATH,
-which covers the common case.
+`autoreconf` itself needs. A real-world repro escalated through *two* separate
+missing-tooling failures in sequence -- first `intltool` (an obsolete
+`AC_PROG_INTLTOOL` macro), then, after installing that, a `gettext` macro
+(`AM_GNU_GETTEXT_VERSION`) that modern GNU gettext has apparently dropped
+entirely -- which is why `_run_configure_step` doesn't try to string-match and
+special-case any particular missing tool (an earlier version of this recipe
+did exactly that for `intltool` specifically, and the very next failure in the
+same real repro proved it doesn't generalize). Instead, any failure in the
+bootstrap/build steps gets one generic, tool-agnostic suggestion appended
+(`_MANUAL_BUILD_HINT`): build the dependency manually outside zang and vendor
+the result with `add-c --include`/`--lib` instead of continuing to retry
+`--build configure`. That's a constraint of the project being built, not
+something this recipe can diagnose or paper over case by case; it's judged by
+whether it handles a project that ships a working `configure` or bootstraps
+cleanly with just autoconf/automake/libtool on PATH, which covers the common
+case.
 
 ## Cross-compiling a git dependency (`--target`)
 

@@ -58,45 +58,16 @@ _CMAKE_SYSTEM_NAMES = {
 }
 
 
-def _run(
-    argv: Sequence[str], cwd: Optional[Path] = None, capture: bool = False
-) -> subprocess.CompletedProcess:
-    """Run a subprocess -- the single choke point for this module's shell-outs.
-
-    ``capture=True`` collects stdout+stderr instead of letting them stream
-    live, so the caller can inspect it (see the ``intltool`` hint in
-    :func:`_build_configure`) -- it's still printed afterwards either way, so
-    nothing is silently swallowed on success or failure.
-    """
+def _run(argv: Sequence[str], cwd: Optional[Path] = None) -> subprocess.CompletedProcess:
+    """Run a subprocess -- the single choke point for this module's shell-outs."""
     argv = [str(a) for a in argv]
     try:
-        if capture:
-            proc = subprocess.run(
-                argv,
-                cwd=str(cwd) if cwd is not None else None,
-                check=True,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                text=True,
-            )
-            if proc.stdout:
-                print(proc.stdout, end="")
-            return proc
         return subprocess.run(argv, cwd=str(cwd) if cwd is not None else None, check=True)
     except FileNotFoundError as exc:
         raise RuntimeError(f"{argv[0]!r} not found on PATH.") from exc
     except subprocess.CalledProcessError as exc:
-        hint = ""
-        if capture and exc.stdout:
-            print(exc.stdout, end="")
-            if "intltool" in exc.stdout.lower():
-                hint = (
-                    " -- this looks like it needs the 'intltool' package (e.g. "
-                    "'sudo apt install intltool' / 'sudo pacman -S intltool' / "
-                    "'brew install intltool'); install it and retry."
-                )
         raise RuntimeError(
-            f"'{' '.join(argv)}' failed (exit {exc.returncode}); see output above.{hint}"
+            f"'{' '.join(argv)}' failed (exit {exc.returncode}); see output above."
         ) from exc
 
 
@@ -302,6 +273,34 @@ def _build_cmake(
     _run([CMAKE, "--install", str(build_dir)])
 
 
+#: Appended to any failure while actually running the ``configure`` recipe's
+#: bootstrap/build steps (autoreconf/configure/make/make install) -- a
+#: project's own configure.ac can need arbitrary further tooling or patching
+#: (verified against a real-world repro needing both ``intltool`` and, after
+#: that, a gettext macro modern GNU gettext no longer ships at all), which
+#: isn't something this recipe can chase case by case.
+_MANUAL_BUILD_HINT = (
+    " -- if this project's Autotools setup can't be bootstrapped/built "
+    "automatically, build it manually outside zang (clone it yourself, patch "
+    "configure.ac/configure.in if needed, run configure/make/make install), "
+    "then vendor the result with 'zang add-c --include DIR --lib DIR' instead "
+    "of --build configure."
+)
+
+
+def _run_configure_step(argv: Sequence[str], cwd: Path) -> subprocess.CompletedProcess:
+    """Run one bootstrap/build step of the ``configure`` recipe.
+
+    Appends :data:`_MANUAL_BUILD_HINT` to the failure instead of leaving the
+    caller to guess what to do about an Autotools project that won't
+    bootstrap or build cleanly.
+    """
+    try:
+        return _run(argv, cwd=cwd)
+    except RuntimeError as exc:
+        raise RuntimeError(f"{exc}{_MANUAL_BUILD_HINT}") from exc
+
+
 def _build_configure(
     project: Project, clone_dir: Path, install_dir: Path, target: Optional[str] = None
 ) -> None:
@@ -315,12 +314,11 @@ def _build_configure(
 
     Note:
         Bootstrapping only goes as far as ``autoreconf -fi`` itself needs --
-        a project whose ``configure.ac`` depends on further tooling (e.g. the
-        legacy `intltool`, still required by some older projects) will still
+        a project whose ``configure.ac`` depends on further tooling will still
         fail, with autoreconf's own clear error naming the missing macro/tool
-        (plus a one-line hint identifying ``intltool`` by name, see :func:`_run`).
-        That's a real constraint of the project being built, not something
-        this recipe can paper over.
+        plus a generic suggestion to build it manually instead (see
+        :data:`_MANUAL_BUILD_HINT`). That's a real constraint of the project
+        being built, not something this recipe can paper over.
     """
     configure = clone_dir / "configure"
     if not configure.is_file():
@@ -329,7 +327,7 @@ def _build_configure(
                 f"no configure, configure.ac, or configure.in found in {clone_dir} -- "
                 "doesn't look like an Autotools project"
             )
-        _run([AUTORECONF, "-fi"], cwd=clone_dir, capture=True)
+        _run_configure_step([AUTORECONF, "-fi"], cwd=clone_dir)
 
     # -target only applies to the compilers -- zig ar/ranlib just operate on
     # already-compiled objects and don't accept (or need) a target triple.
@@ -349,9 +347,9 @@ def _build_configure(
     ]
     if target:
         configure_args.append(f"--host={_autoconf_host_triple(target)}")
-    _run(configure_args, cwd=clone_dir)
-    _run(["make"], cwd=clone_dir)
-    _run(["make", "install"], cwd=clone_dir)
+    _run_configure_step(configure_args, cwd=clone_dir)
+    _run_configure_step(["make"], cwd=clone_dir)
+    _run_configure_step(["make", "install"], cwd=clone_dir)
 
 
 def _reject_configure_on_windows(build_recipe: str) -> None:

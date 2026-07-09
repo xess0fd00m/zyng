@@ -1,11 +1,11 @@
-"""Clone + build a C/C++ dependency from git for ``zang add-c --git``.
+"""Clone + build a C/C++ dependency from git for ``zyng add-c --git``.
 
-Builds go through zig -- the same guarantee ``zang build`` gives the Cython
+Builds go through zig -- the same guarantee ``zyng build`` gives the Cython
 extension itself, no system gcc/clang/MSVC -- by pointing the build system's
 compiler hooks at tiny generated wrapper scripts that ``exec``/invoke the same
-``<python> -m ziglang <tool>`` invocation :func:`zang.builder.zig_env` uses,
-resolved via :func:`zang.builder.ziglang_python` so shared-vs-vendored
-``ziglang`` works identically to the rest of zang. CMake requires
+``<python> -m ziglang <tool>`` invocation :func:`zyng.builder.zig_env` uses,
+resolved via :func:`zyng.builder.ziglang_python` so shared-vs-vendored
+``ziglang`` works identically to the rest of zyng. CMake requires
 ``CMAKE_<LANG>_COMPILER`` to be a single executable (no embedded arguments),
 which is why a wrapper script is needed at all -- verified empirically:
 passing ``"<python> -m ziglang cc"`` directly is not accepted.
@@ -26,8 +26,8 @@ import sys
 from pathlib import Path
 from typing import Dict, List, NamedTuple, Optional, Sequence, Tuple
 
-from zang import builder
-from zang.project import Project
+from zyng import builder
+from zyng.project import Project
 
 GIT = "git"
 CMAKE = "cmake"
@@ -105,7 +105,7 @@ def _detect_build_recipe(clone_dir: Path) -> str:
 def _ziglang_invocation_prefix(project: Project) -> List[str]:
     """Return the argv prefix that runs ``python -m ziglang <tool>`` for ``project``.
 
-    Mirrors :func:`zang.builder.ziglang_python`: a vendored project's bare
+    Mirrors :func:`zyng.builder.ziglang_python`: a vendored project's bare
     ``"python"`` only resolves correctly inside ``uv run`` (it needs the
     project's own venv, which carries the ``ziglang`` dev dependency), so that
     case is wrapped in ``uv run --project <root> --no-sync``. The shared case
@@ -281,9 +281,9 @@ def _build_cmake(
 #: isn't something this recipe can chase case by case.
 _MANUAL_BUILD_HINT = (
     " -- if this project's Autotools setup can't be bootstrapped/built "
-    "automatically, build it manually outside zang (clone it yourself, patch "
+    "automatically, build it manually outside zyng (clone it yourself, patch "
     "configure.ac/configure.in if needed, run configure/make/make install), "
-    "then vendor the result with 'zang add-c --include DIR --lib DIR' instead "
+    "then vendor the result with 'zyng add-c --include DIR --lib DIR' instead "
     "of --build configure."
 )
 
@@ -356,7 +356,7 @@ def _reject_configure_on_windows(build_recipe: str) -> None:
     if sys.platform == "win32" and build_recipe == "configure":
         raise RuntimeError(
             "'--build configure' isn't supported natively on Windows (GNU Autotools -- "
-            "autoreconf/configure/make -- aren't native Windows tools). Run zang inside "
+            "autoreconf/configure/make -- aren't native Windows tools). Run zyng inside "
             "MSYS2 or WSL for this dependency, or use --build cmake/plain if the project "
             "supports one of those instead."
         )
@@ -374,9 +374,9 @@ def fetch_and_build(
     """Clone ``url``, optionally build it with zig, and resolve include/lib dirs.
 
     Args:
-        project: The zang project this dependency is being added to -- used
+        project: The zyng project this dependency is being added to -- used
             to resolve the same shared-vs-vendored ``ziglang`` the rest of
-            zang builds with.
+            zyng builds with.
         url: Git remote URL to clone.
         rev: Branch/tag/commit to check out, or None for the default branch.
         build_recipe: ``"cmake"`` or ``"configure"`` (build with zig as the

@@ -1,0 +1,49 @@
+# {{ name }}
+
+A Cython project compiled with [zig](https://ziglang.org/) (via the `ziglang`
+PyPI module, no system C compiler required) and managed by
+[uv](https://docs.astral.sh/uv/). Scaffolded by `zyng`.
+
+## Layout
+
+```
+include/            headers for C/C++ dependencies added via `zyng add-c`
+lib/                prebuilt libraries for C/C++ dependencies added via `zyng add-c`
+src/{{ package }}/
+    __init__.py     re-exports from the compiled core
+    py.typed        marks the package as typed (PEP 561)
+    _core.pyx       Cython source -> {{ package }}._core
+    _core.pyi       hand-authored stub matching _core.pyx, ships next to the .so
+tests/
+    test_core.py    demonstrates calling into the compiled extension
+setup.py            build script (reads [tool.zyng] from pyproject.toml)
+_zyng_build.py      PEP 517 backend shim that routes `uv build` through zig
+pyproject.toml      project metadata + [tool.zyng] config
+```
+
+## Develop
+
+```sh
+zyng build            # compile the extension in place (-O2)
+zyng build --release  # optimised build (-O3)
+zyng run python -c "import {{ package }}; print({{ package }}.hello())"
+zyng test             # run pytest
+uv build              # build a wheel/sdist -- also compiled with zig
+```
+
+## C/C++ dependencies
+
+`zyng add-c` copies a local include (and optionally library) directory into
+this project and registers it in `pyproject.toml`:
+
+```sh
+zyng add-c zlib --include /path/to/zlib/include --lib /path/to/zlib/lib --library z
+zyng build   # picks up include/zlib and lib/zlib automatically
+```
+
+Header-only dependencies can omit `--lib`. Remove a dependency (and its copied
+files) with:
+
+```sh
+zyng remove-c zlib
+```

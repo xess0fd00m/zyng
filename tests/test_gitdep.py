@@ -1,4 +1,4 @@
-"""Unit tests for zang.gitdep (clone(), fetch_and_build(), wrapper scripts).
+"""Unit tests for zyng.gitdep (clone(), fetch_and_build(), wrapper scripts).
 
 Hermetic: monkeypatches ``gitdep.subprocess.run`` to record argv instead of
 spawning real ``git``/``cmake`` processes, and fakes the filesystem state a
@@ -15,13 +15,13 @@ from typing import List
 
 import pytest
 
-from zang import builder, gitdep
-from zang.project import Project
+from zyng import builder, gitdep
+from zyng.project import Project
 
 
 @pytest.fixture
 def fake_subprocess_run(monkeypatch):
-    """Patch subprocess.run inside zang.gitdep; returns recorded argv lists."""
+    """Patch subprocess.run inside zyng.gitdep; returns recorded argv lists."""
     calls: List[List[str]] = []
 
     def fake_run(argv, cwd=None, check=True, **kwargs):

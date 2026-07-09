@@ -1,16 +1,16 @@
 """Resolve a hard dependency's console script without relying on PATH.
 
-``conan``/``autopxd2`` are hard ``[project.dependencies]`` of zang itself
-(see ``conan.py``/``stubgen.py``), installed into the *same* venv as zang --
+``conan``/``autopxd2`` are hard ``[project.dependencies]`` of zyng itself
+(see ``conan.py``/``stubgen.py``), installed into the *same* venv as zyng --
 but that venv's own ``bin``/``Scripts`` directory isn't necessarily on the
-user's PATH. Notably, ``uv tool install zang`` creates an isolated venv for
-zang and only publishes zang's own entry point to ``~/.local/bin``; a
+user's PATH. Notably, ``uv tool install zyng`` creates an isolated venv for
+zyng and only publishes zyng's own entry point to ``~/.local/bin``; a
 dependency's console script (e.g. ``conan``) lands as a sibling inside that
 isolated venv's ``bin/`` and is invisible to a plain ``subprocess.run(["conan",
 ...])`` relying on the *caller's* PATH.
 
 Resolving against ``sys.executable``'s own directory instead sidesteps PATH
-entirely: every console script for the interpreter currently running zang --
+entirely: every console script for the interpreter currently running zyng --
 whether that's a ``uv tool install`` isolate or a project's own ``.venv`` --
 lives right there alongside ``python`` itself.
 """

@@ -1,4 +1,4 @@
-"""Command-line interface for ``zang`` (Typer application).
+"""Command-line interface for ``zyng`` (Typer application).
 
 Command map (CLI name -> function):
     new        -> new          create a new project in a new directory
@@ -28,11 +28,11 @@ from rich.console import Console
 from rich.markup import escape
 from rich.table import Table
 
-from zang import builder, conan, gitdep, scaffold, stubgen, uvtool
-from zang.project import CDependency, CDependencySource, Project, update_c_dependencies
+from zyng import builder, conan, gitdep, scaffold, stubgen, uvtool
+from zyng.project import CDependency, CDependencySource, Project, update_c_dependencies
 
 app = typer.Typer(
-    name="zang",
+    name="zyng",
     help="Scaffold and manage Cython projects compiled with zig and managed by uv.",
     add_completion=False,
     invoke_without_command=True,
@@ -80,7 +80,7 @@ def _main(ctx: typer.Context) -> None:
 
 
 def _load_project() -> Project:
-    """Locate and load the current zang project, or exit cleanly."""
+    """Locate and load the current zyng project, or exit cleanly."""
     try:
         return Project.find()
     except FileNotFoundError as exc:
@@ -102,7 +102,7 @@ def _scaffold_and_setup(
 
     if no_sync:
         console.print(
-            "  skipped venv/sync (--no-sync); run [cyan]zang build[/] or "
+            "  skipped venv/sync (--no-sync); run [cyan]zyng build[/] or "
             "[cyan]uv sync[/] when ready"
         )
     else:
@@ -159,7 +159,7 @@ def new(
         "--vendor-zig",
         help=(
             "Pin 'ziglang' as this project's own dev dependency instead of using "
-            "the zig install shared across all zang projects."
+            "the zig install shared across all zyng projects."
         ),
     ),
 ) -> None:
@@ -249,7 +249,7 @@ def add_c(
         help="With --include/--conan/--git: name for this C/C++ dependency (inferred "
         "from --git/--conan/--include when omitted -- override with --name instead of "
         "passing it positionally). Alone, with no source flag: a Conan ref, shorthand "
-        "for --conan, e.g. 'zang add-c fmt/10.2.1'.",
+        "for --conan, e.g. 'zyng add-c fmt/10.2.1'.",
     ),
     name_opt: Optional[str] = typer.Option(
         None,
@@ -308,7 +308,7 @@ def add_c(
         None,
         "--target",
         help="Zig target triple to cross-compile this git dependency for (only valid with "
-        "--git, e.g. 'x86_64-windows-gnu'). Pass the same triple to 'zang build --target' "
+        "--git, e.g. 'x86_64-windows-gnu'). Pass the same triple to 'zyng build --target' "
         "so the extension itself is compiled for it too.",
     ),
     force: bool = typer.Option(
@@ -322,11 +322,11 @@ def add_c(
 
     sources_given = sum(x is not None for x in (conan_ref, git_url, include))
 
-    # Conan is zang's default C/C++ dependency source: a bare positional NAME
+    # Conan is zyng's default C/C++ dependency source: a bare positional NAME
     # with no --include/--conan/--git is shorthand for `--conan NAME`, so
-    # `zang add-c fmt/10.2.1` needs no flag at all. Once consumed as a ref,
+    # `zyng add-c fmt/10.2.1` needs no flag at all. Once consumed as a ref,
     # it no longer plays its other role (a label override), freeing --name
-    # to still set one, e.g. `zang add-c fmt/10.2.1 --name myfmt`.
+    # to still set one, e.g. `zyng add-c fmt/10.2.1 --name myfmt`.
     if sources_given == 0 and name is not None:
         conan_ref = name
         name = None
@@ -350,7 +350,7 @@ def add_c(
     if sources_given == 0:
         err_console.print(
             "[bold red]Error:[/] pass one of --include DIR (local dependency), "
-            "a Conan ref (e.g. 'zang add-c fmt/10.2.1', shorthand for --conan fmt/10.2.1), "
+            "a Conan ref (e.g. 'zyng add-c fmt/10.2.1', shorthand for --conan fmt/10.2.1), "
             "or --git URL."
         )
         raise typer.Exit(1)
@@ -387,7 +387,7 @@ def add_c(
     if project.find_c_dependency(name) is not None and not force:
         err_console.print(
             f"[bold red]Error:[/] a C dependency named [cyan]{name}[/] already exists. "
-            f"Use --force, --name to pick a different name, or 'zang remove-c {name}' first."
+            f"Use --force, --name to pick a different name, or 'zyng remove-c {name}' first."
         )
         raise typer.Exit(1)
 
@@ -395,7 +395,7 @@ def add_c(
     dest_lib = project.lib_dir / name
 
     if conan_ref is not None:
-        with tempfile.TemporaryDirectory(prefix="zang-conan-") as deploy_dir:
+        with tempfile.TemporaryDirectory(prefix="zyng-conan-") as deploy_dir:
             try:
                 package = conan.install(conan_ref, conan_option, Path(deploy_dir))
             except RuntimeError as exc:
@@ -430,7 +430,7 @@ def add_c(
         )
 
     elif git_url is not None:
-        with tempfile.TemporaryDirectory(prefix="zang-git-") as scratch:
+        with tempfile.TemporaryDirectory(prefix="zyng-git-") as scratch:
             scratch_path = Path(scratch)
             try:
                 result = gitdep.fetch_and_build(
@@ -484,7 +484,7 @@ def add_c(
         if git_target:
             console.print(
                 f"[yellow]note:[/] built for target '{git_target}' -- run "
-                f"[cyan]zang build --target {git_target}[/] too, so the extension itself is "
+                f"[cyan]zyng build --target {git_target}[/] too, so the extension itself is "
                 "compiled for the same target."
             )
         source = CDependencySource(kind="git", url=git_url, rev=git_rev, build=result.build_recipe)
@@ -544,7 +544,7 @@ def add_c(
 
     # Stub generation is a convenience, not core to registering the
     # dependency (which already succeeded above) -- autopxd2 can still fail
-    # to parse an oddball header even though it's a hard zang dependency, so
+    # to parse an oddball header even though it's a hard zyng dependency, so
     # that shouldn't undo the successful add-c; a warning, not an Exit(1).
     try:
         stub = stubgen.generate(dest_include, name)
@@ -552,10 +552,10 @@ def add_c(
     except RuntimeError as exc:
         err_console.print(
             f"[yellow]warning:[/] could not generate stubs for '{name}': {escape(str(exc))}. "
-            f"Run 'zang gen-stubs {name}' manually to retry."
+            f"Run 'zyng gen-stubs {name}' manually to retry."
         )
 
-    console.print("Run [cyan]zang build[/] to pick it up.")
+    console.print("Run [cyan]zyng build[/] to pick it up.")
 
 
 @app.command("gen-stubs")
@@ -701,10 +701,10 @@ def clean() -> None:
 
 @app.command()
 def info() -> None:
-    """Print the resolved ``[tool.zang]`` configuration and environment."""
+    """Print the resolved ``[tool.zyng]`` configuration and environment."""
     project = _load_project()
 
-    cfg = Table(title="zang project", show_header=False, title_justify="left")
+    cfg = Table(title="zyng project", show_header=False, title_justify="left")
     cfg.add_column("key", style="bold cyan")
     cfg.add_column("value")
     cfg.add_row("root", str(project.root))

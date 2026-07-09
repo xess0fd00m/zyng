@@ -609,7 +609,7 @@ wheels = [
 ]
 
 [[package]]
-name = "zang"
+name = "zyng"
 version = "0.1.0"
 source = { editable = "." }
 dependencies = [

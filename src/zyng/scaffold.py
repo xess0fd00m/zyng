@@ -1,11 +1,11 @@
-"""Render the project templates from ``zang/templates/`` onto disk.
+"""Render the project templates from ``zyng/templates/`` onto disk.
 
 This module owns the mapping from Jinja2 templates to generated files and the
 name normalisation rules (project name -> import package slug).
 
 Template -> output mapping (relative to project root):
     pyproject.toml.j2    -> pyproject.toml
-    _zang_build.py.j2    -> _zang_build.py      (PEP 517 zig compiler shim)
+    _zyng_build.py.j2    -> _zyng_build.py      (PEP 517 zig compiler shim)
     setup.py.j2          -> setup.py
     setup.cfg.j2         -> setup.cfg           (forces the unix compiler class everywhere)
     MANIFEST.in.j2       -> MANIFEST.in
@@ -17,7 +17,7 @@ Template -> output mapping (relative to project root):
     test_core.py.j2      -> tests/test_core.py
 
 Plus a few zero-byte marker files written directly (no template needed):
-    include/.gitkeep, lib/.gitkeep  -> where `zang add-c` copies C dependencies
+    include/.gitkeep, lib/.gitkeep  -> where `zyng add-c` copies C dependencies
     src/<package>/py.typed          -> PEP 561 typed-package marker
 """
 
@@ -29,7 +29,7 @@ from typing import Any, Mapping
 
 import jinja2
 
-TEMPLATES_PACKAGE = "zang.templates"
+TEMPLATES_PACKAGE = "zyng.templates"
 
 #: The default Cython module every scaffolded project starts with.
 DEFAULT_MODULE = "_core"
@@ -43,7 +43,7 @@ def render_project(dest: Path, name: str, python: str, vendor_zig: bool = False)
         name: Human-facing project/distribution name.
         python: Minimum Python version string, e.g. ``"3.10"``.
         vendor_zig: Pin a per-project ``ziglang`` dev dependency instead of
-            using the ``ziglang`` env shared across all zang projects.
+            using the ``ziglang`` env shared across all zyng projects.
     """
     dest = Path(dest)
     package = package_slug(name)
@@ -62,7 +62,7 @@ def render_project(dest: Path, name: str, python: str, vendor_zig: bool = False)
     # template name -> output path relative to dest
     outputs: dict[str, Path] = {
         "pyproject.toml.j2": dest / "pyproject.toml",
-        "_zang_build.py.j2": dest / "_zang_build.py",
+        "_zyng_build.py.j2": dest / "_zyng_build.py",
         "setup.py.j2": dest / "setup.py",
         "setup.cfg.j2": dest / "setup.cfg",
         "MANIFEST.in.j2": dest / "MANIFEST.in",
@@ -111,7 +111,7 @@ def package_slug(name: str) -> str:
 def _environment() -> jinja2.Environment:
     """Build the Jinja2 environment bound to the packaged templates."""
     return jinja2.Environment(
-        loader=jinja2.PackageLoader("zang", "templates"),
+        loader=jinja2.PackageLoader("zyng", "templates"),
         autoescape=False,
         keep_trailing_newline=True,
         trim_blocks=False,

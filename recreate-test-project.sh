@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 #
-# recreate-test-project.sh — wipe and re-scaffold a throwaway zang project.
+# recreate-test-project.sh — wipe and re-scaffold a throwaway zyng project.
 #
 # Deletes the test project directory (if present) and re-creates it from
-# scratch using the local zang build, then optionally builds and tests it.
+# scratch using the local zyng build, then optionally builds and tests it.
 # Handy for exercising the scaffolder end-to-end after code changes.
 #
 # Usage:
-#   ./recreate-test-project.sh [name] [-- <extra zang new args>]
+#   ./recreate-test-project.sh [name] [-- <extra zyng new args>]
 #
 # Examples:
 #   ./recreate-test-project.sh                 # default name
@@ -15,9 +15,9 @@
 #   ./recreate-test-project.sh demo -- --python 3.12
 #
 # Env:
-#   ZANG_TEST_DIR   parent dir to create the project under (default: ./.testbed)
-#   NO_BUILD=1      skip 'zang build'
-#   NO_TEST=1       skip 'zang test'
+#   ZYNG_TEST_DIR   parent dir to create the project under (default: ./.testbed)
+#   NO_BUILD=1      skip 'zyng build'
+#   NO_TEST=1       skip 'zyng test'
 
 set -euo pipefail
 
@@ -25,28 +25,28 @@ set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$REPO_ROOT"
 
-NAME="${1:-zangtest}"
+NAME="${1:-zyngtest}"
 if [[ $# -gt 0 ]]; then shift; fi
-# Drop a leading "--" separator if present, pass the rest to 'zang new'.
+# Drop a leading "--" separator if present, pass the rest to 'zyng new'.
 if [[ "${1:-}" == "--" ]]; then shift; fi
 EXTRA_ARGS=("$@")
 
-TESTBED="${ZANG_TEST_DIR:-$REPO_ROOT/.testbed}"
+TESTBED="${ZYNG_TEST_DIR:-$REPO_ROOT/.testbed}"
 TARGET="$TESTBED/$NAME"
 
-# Pick the local zang. Prefer 'uv run --project', pinned to this repo, so it
-# resolves to zang's own venv even when invoked from inside the scaffolded
-# test project below (a bare 'uv run zang' would instead resolve against the
+# Pick the local zyng. Prefer 'uv run --project', pinned to this repo, so it
+# resolves to zyng's own venv even when invoked from inside the scaffolded
+# test project below (a bare 'uv run zyng' would instead resolve against the
 # nearest pyproject.toml -- the scaffolded project itself -- and fail).
 if command -v uv >/dev/null 2>&1; then
-    ZANG=(uv run --project "$REPO_ROOT" zang)
-elif [[ -x "$REPO_ROOT/.venv/bin/zang" ]]; then
-    ZANG=("$REPO_ROOT/.venv/bin/zang")
+    ZYNG=(uv run --project "$REPO_ROOT" zyng)
+elif [[ -x "$REPO_ROOT/.venv/bin/zyng" ]]; then
+    ZYNG=("$REPO_ROOT/.venv/bin/zyng")
 else
-    ZANG=(zang)
+    ZYNG=(zyng)
 fi
 
-echo ">> Using zang: ${ZANG[*]}"
+echo ">> Using zyng: ${ZYNG[*]}"
 
 # 1. Delete any existing test project.
 if [[ -e "$TARGET" ]]; then
@@ -55,19 +55,19 @@ if [[ -e "$TARGET" ]]; then
 fi
 mkdir -p "$TESTBED"
 
-# 2. Re-create it fresh. 'zang new' creates ./<name>/ under the cwd.
+# 2. Re-create it fresh. 'zyng new' creates ./<name>/ under the cwd.
 echo ">> Creating new project '$NAME' in $TESTBED ${EXTRA_ARGS:+(args: ${EXTRA_ARGS[*]})}"
-( cd "$TESTBED" && "${ZANG[@]}" new "$NAME" "${EXTRA_ARGS[@]}" )
+( cd "$TESTBED" && "${ZYNG[@]}" new "$NAME" "${EXTRA_ARGS[@]}" )
 
 # 3. Optionally build and test the generated project.
 if [[ "${NO_BUILD:-0}" != "1" ]]; then
     echo ">> Building $NAME"
-    ( cd "$TARGET" && "${ZANG[@]}" build )
+    ( cd "$TARGET" && "${ZYNG[@]}" build )
 fi
 
 if [[ "${NO_TEST:-0}" != "1" ]]; then
     echo ">> Testing $NAME"
-    ( cd "$TARGET" && "${ZANG[@]}" test )
+    ( cd "$TARGET" && "${ZYNG[@]}" test )
 fi
 
 echo ">> Done. Fresh project at: $TARGET"

@@ -1,11 +1,11 @@
-"""Unit tests for zang.toolexe.resolve()."""
+"""Unit tests for zyng.toolexe.resolve()."""
 
 from __future__ import annotations
 
 import sys
 from pathlib import Path
 
-from zang import toolexe
+from zyng import toolexe
 
 
 def test_resolve_finds_sibling_of_current_interpreter(monkeypatch, tmp_path: Path) -> None:

@@ -15,7 +15,7 @@ When in doubt: **create the Issue first. Close it when done.**
 
 ## Workflow (per Issue)
 
-1. **Create Issue** at https://github.com/xess0fd00m/zang, describing the problem/goal.
+1. **Create Issue** at https://github.com/xess0fd00m/zyng, describing the problem/goal.
 2. **Clarify** in comments if the approach is unclear.
 3. **Branch**: `type/issue-<N>-short-slug` (e.g. `feat/issue-12-add-c-command`).
 4. **Implement** on the branch → open a PR referencing `Closes #N`.

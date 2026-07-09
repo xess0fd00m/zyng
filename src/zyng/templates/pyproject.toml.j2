@@ -1,17 +1,17 @@
 [build-system]
 requires = ["setuptools>=74.1", "cython>=3.1", "ziglang>=0.13", 'tomli; python_version < "3.11"']
-build-backend = "_zang_build"
+build-backend = "_zyng_build"
 backend-path = ["."]
 
 [project]
 name = "{{ name }}"
 version = "0.1.0"
-description = "A Cython project compiled with zig, managed by uv (scaffolded by zang)."
+description = "A Cython project compiled with zig, managed by uv (scaffolded by zyng)."
 readme = "README.md"
 requires-python = ">={{ python }}"
 dependencies = []
 
-[tool.zang]
+[tool.zyng]
 package = "{{ package }}"
 modules = [{% for m in modules %}"{{ m }}"{% if not loop.last %}, {% endif %}{% endfor %}]
 c-dependencies = []

@@ -1,6 +1,6 @@
 """Thin wrappers around the ``uv`` CLI.
 
-Every subprocess invocation in zang funnels through :func:`_run` so that
+Every subprocess invocation in zyng funnels through :func:`_run` so that
 logging, error handling, and environment merging live in one place. The other
 functions only assemble the correct ``uv ...`` argv and delegate.
 """
@@ -97,7 +97,7 @@ def sync(
             it on failure, so installing the project normally hides zig's
             actual compile behind a static spinner; callers that want visible
             compile output should pass True here and build separately (see
-            :func:`zang.builder.build`).
+            :func:`zyng.builder.build`).
         env: Environment overrides merged onto ``os.environ`` (e.g. the zig
             compiler env, so the editable build compiles with zig rather than
             the system C compiler).

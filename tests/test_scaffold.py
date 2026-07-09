@@ -1,4 +1,4 @@
-"""Unit tests for zang.scaffold (hermetic, no subprocess, no compiler)."""
+"""Unit tests for zyng.scaffold (hermetic, no subprocess, no compiler)."""
 
 from __future__ import annotations
 
@@ -7,14 +7,14 @@ from pathlib import Path
 
 import pytest
 
-from zang import scaffold
+from zyng import scaffold
 
 
 # --- file-set rendering -----------------------------------------------------
 
 EXPECTED_FILES = [
     "pyproject.toml",
-    "_zang_build.py",
+    "_zyng_build.py",
     "setup.py",
     "setup.cfg",
     "MANIFEST.in",
@@ -37,26 +37,26 @@ def test_render_project_file_set(tmp_path: Path) -> None:
         assert (tmp_path / rel).is_file(), f"missing {rel}"
 
     assert not (tmp_path / "conanfile.txt").exists(), "conanfile.txt must never be scaffolded"
-    assert not (tmp_path / ".zang").exists(), ".zang/ must never be scaffolded"
+    assert not (tmp_path / ".zyng").exists(), ".zyng/ must never be scaffolded"
 
 
-def test_pyproject_parses_and_has_tool_zang(tmp_path: Path) -> None:
+def test_pyproject_parses_and_has_tool_zyng(tmp_path: Path) -> None:
     scaffold.render_project(tmp_path, name="demo", python="3.11")
     data = tomllib.loads((tmp_path / "pyproject.toml").read_text())
 
     bs = data["build-system"]
-    assert bs["build-backend"] == "_zang_build"
+    assert bs["build-backend"] == "_zyng_build"
     assert "." in bs["backend-path"]
     assert "setuptools>=74.1" in bs["requires"]
     assert "cython>=3.1" in bs["requires"]
     assert "ziglang>=0.13" in bs["requires"]
     assert not any("conan" in r.lower() for r in bs["requires"])
 
-    zang = data["tool"]["zang"]
-    assert zang["package"] == "demo"
-    assert zang["modules"] == ["_core"]
-    assert zang["c-dependencies"] == []
-    assert "with_c" not in zang
+    zyng = data["tool"]["zyng"]
+    assert zyng["package"] == "demo"
+    assert zyng["modules"] == ["_core"]
+    assert zyng["c-dependencies"] == []
+    assert "with_c" not in zyng
 
     assert data["project"]["requires-python"] == ">=3.11"
 
@@ -101,14 +101,14 @@ def test_generated_setup_py_blanks_missing_sysconfig_vars(tmp_path: Path) -> Non
     assert "_config_vars.get(_key) is None" in src
 
 
-def test_zang_build_shim_normalizes_windows_backslashes(tmp_path: Path) -> None:
+def test_zyng_build_shim_normalizes_windows_backslashes(tmp_path: Path) -> None:
     # distutils' set_executables() runs CC/CXX/LDSHARED/AR strings through
     # split_quoted(), which follows Unix shell backslash-escape rules and
     # silently strips every backslash from a raw sys.executable on Windows.
     # Forward slashes survive that parsing and Windows accepts them fine, so
     # the shim must normalize sys.executable before embedding it.
     scaffold.render_project(tmp_path, name="demo", python="3.11")
-    src = (tmp_path / "_zang_build.py").read_text()
+    src = (tmp_path / "_zyng_build.py").read_text()
     assert 'sys.executable.replace("\\\\", "/")' in src
     assert "ARFLAGS" in src
     assert "LDCXXSHARED" in src
@@ -130,10 +130,10 @@ def test_manifest_ships_setup_cfg(tmp_path: Path) -> None:
     assert "setup.cfg" in manifest
 
 
-def test_zang_build_shim_is_valid_python(tmp_path: Path) -> None:
+def test_zyng_build_shim_is_valid_python(tmp_path: Path) -> None:
     scaffold.render_project(tmp_path, name="demo", python="3.11")
-    src = (tmp_path / "_zang_build.py").read_text()
-    compile(src, str(tmp_path / "_zang_build.py"), "exec")
+    src = (tmp_path / "_zyng_build.py").read_text()
+    compile(src, str(tmp_path / "_zyng_build.py"), "exec")
 
 
 def test_sample_test_is_valid_python(tmp_path: Path) -> None:
@@ -188,7 +188,7 @@ def test_package_dir_named_after_slug(tmp_path: Path) -> None:
     scaffold.render_project(tmp_path, name="My Cool-Lib", python="3.10")
     assert (tmp_path / "src/my_cool_lib/_core.pyx").is_file()
     data = tomllib.loads((tmp_path / "pyproject.toml").read_text())
-    assert data["tool"]["zang"]["package"] == "my_cool_lib"
+    assert data["tool"]["zyng"]["package"] == "my_cool_lib"
     assert data["project"]["name"] == "My Cool-Lib"
 
 

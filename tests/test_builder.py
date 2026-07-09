@@ -1,11 +1,11 @@
-"""Unit tests for the zig compiler env contract (zang.builder.zig_env)."""
+"""Unit tests for the zig compiler env contract (zyng.builder.zig_env)."""
 
 from __future__ import annotations
 
 from pathlib import Path
 
-from zang import builder
-from zang.project import Project
+from zyng import builder
+from zyng.project import Project
 
 
 def test_default_env_contract(monkeypatch) -> None:

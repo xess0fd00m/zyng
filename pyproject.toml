@@ -3,12 +3,12 @@ requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [project]
-name = "zang"
+name = "zyng"
 version = "0.1.0"
 description = "Scaffold Cython projects compiled exclusively with zig, managed by uv."
 requires-python = ">=3.10"
 license = "MIT"
-authors = [{ name = "zang team" }]
+authors = [{ name = "zyng team" }]
 keywords = ["cython", "zig", "uv", "scaffold", "build"]
 classifiers = [
     "Programming Language :: Python :: 3",
@@ -25,10 +25,10 @@ dependencies = [
 ]
 
 [project.scripts]
-zang = "zang.cli:app"
+zyng = "zyng.cli:app"
 
 [project.urls]
-Homepage = "https://github.com/xess0fd00m/zang"
+Homepage = "https://github.com/xess0fd00m/zyng"
 
 [dependency-groups]
 dev = [
@@ -36,4 +36,4 @@ dev = [
 ]
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/zang"]
+packages = ["src/zyng"]

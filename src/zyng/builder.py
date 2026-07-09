@@ -9,21 +9,21 @@ Build data-flow:
     *.pyx --(cythonize in setup.py)--> *.c --(zig cc via env)--> *.so/*.pyd
     --> importable as ``<package>.<module>``
 
-C/C++ dependency flags (``include``/``lib``/``libraries`` from ``zang add-c``)
-are read directly out of ``[tool.zang.c-dependencies]`` by the generated
+C/C++ dependency flags (``include``/``lib``/``libraries`` from ``zyng add-c``)
+are read directly out of ``[tool.zyng.c-dependencies]`` by the generated
 ``setup.py`` itself -- there is no environment-variable bridge for them, so
 :func:`compile_env` only ever needs to supply the zig compiler environment.
 
-Two ways a project can get ``ziglang``, per its ``[tool.zang] vendor-zig``
+Two ways a project can get ``ziglang``, per its ``[tool.zyng] vendor-zig``
 flag:
 
 * **shared (default)** -- one ``ziglang`` env, installed once via
-  ``uv tool install`` and reused by every zang project, avoiding a ~20,000
+  ``uv tool install`` and reused by every zyng project, avoiding a ~20,000
   file reinstall (the ``ziglang`` wheel bundles the full zig toolchain) on
-  every ``zang new``/``zang build``. :func:`ziglang_python` resolves an
+  every ``zyng new``/``zyng build``. :func:`ziglang_python` resolves an
   absolute path to that shared env's interpreter.
 * **vendored** (``--vendor-zig``) -- ``ziglang`` is a pinned dev dependency
-  of the project itself, installed into its own venv, exactly as zang did
+  of the project itself, installed into its own venv, exactly as zyng did
   before this shared-install support existed.
 """
 
@@ -33,8 +33,8 @@ import sys
 from pathlib import Path
 from typing import Optional
 
-from zang import uvtool
-from zang.project import Project
+from zyng import uvtool
+from zyng.project import Project
 
 #: Version constraint used both for the vendored dev-dependency (see
 #: ``pyproject.toml.j2``) and the shared ``uv tool install`` env, so the two
@@ -65,7 +65,7 @@ def ziglang_python(vendor_zig: bool) -> str:
     # and silently *strips* every backslash (e.g. "C:\Users\...\python.exe"
     # becomes "C:UsersPython.exe"). Windows accepts forward slashes just as
     # well and split_quoted() leaves them untouched, so normalize here --
-    # same fix as sys.executable gets in _zang_build.py.j2.
+    # same fix as sys.executable gets in _zyng_build.py.j2.
     return str(_shared_ziglang_python()).replace("\\", "/")
 
 
@@ -189,12 +189,12 @@ def build(
 
     ``--no-sync`` matters here: without it, ``uv run`` implicitly syncs and
     builds the project itself first -- running its custom PEP 517 backend
-    (``_zang_build.py``) in a throwaway build-isolation env -- which is a
+    (``_zyng_build.py``) in a throwaway build-isolation env -- which is a
     second, completely uncached compile through zig on every call (measured
     at ~4 minutes vs. ~3 seconds for the ``setup.py`` compile alone). The
     venv's actual dependencies are kept current by the explicit
     ``uv sync --no-install-project`` step in ``cli._scaffold_and_setup`` (and
-    by ``zang add``/``zang remove``), so skipping ``uv run``'s own sync here
+    by ``zyng add``/``zyng remove``), so skipping ``uv run``'s own sync here
     is safe.
 
     Args:

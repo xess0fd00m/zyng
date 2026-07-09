@@ -1,4 +1,4 @@
-# zang — Agent Instructions
+# zyng — Agent Instructions
 
 ## MANTRA
 
@@ -6,7 +6,7 @@
 > **Keep the house clean.**
 
 Before writing code, editing files, or making any change — **check for an Issue first**.
-If one doesn't exist, create it at https://github.com/xess0fd00m/zang, then start work.
+If one doesn't exist, create it at https://github.com/xess0fd00m/zyng, then start work.
 
 This applies to: bug fixes · refactors · spikes · design work · infra changes · documentation.
 Everything is a task. Everything has an Issue.
@@ -23,6 +23,6 @@ Never leave resolved work as open Issues or unmerged PRs. Check `gh issue list` 
 
 ## Project scope
 
-`zang` is a CLI that scaffolds Cython extension projects compiled **exclusively** by zig (the
+`zyng` is a CLI that scaffolds Cython extension projects compiled **exclusively** by zig (the
 `ziglang` PyPI package) — never a system gcc/clang/MSVC. See `README.md` for usage and
 `ARCHITECTURE.md` for the module boundaries and build data-flow.

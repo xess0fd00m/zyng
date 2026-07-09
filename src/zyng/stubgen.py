@@ -1,15 +1,15 @@
 """Generate a Cython ``.pxd`` from a vendored C dependency's headers.
 
-Backs ``zang gen-stubs`` (and ``zang add-c``'s automatic post-install call):
+Backs ``zyng gen-stubs`` (and ``zyng add-c``'s automatic post-install call):
 turns ``include/<name>/<header>.h`` into ``include/<name>/<name>.pxd`` so a
 project's own ``.pyx`` files can ``cimport <name>`` right away instead of
 hand-transcribing declarations.
 
 Uses the ``autopxd2`` CLI (PyPI package ``autopxd2``, console script
 ``autopxd``) -- a purpose-built C-header-to-``.pxd`` tool, rather than
-hand-rolling a C parser. ``autopxd2`` is a hard dependency of zang itself
+hand-rolling a C parser. ``autopxd2`` is a hard dependency of zyng itself
 (like ``conan`` for the ``add-c --conan`` backend), so it's always installed
-and on PATH alongside zang -- no separate ``uv tool install`` step.
+and on PATH alongside zyng -- no separate ``uv tool install`` step.
 
 Output deliberately lives at ``include/<name>/<name>.pxd``, next to the
 dependency's vendored headers, rather than under ``src/<package>/`` --
@@ -23,7 +23,7 @@ never resolve.
 No ``.pyi`` is generated here (see issue #39's open design fork): a
 ``cdef extern from`` declaration isn't Python-callable at all without a
 hand-written ``def``/``cpdef`` wrapper in the user's own ``.pyx``, whose
-signature zang has no way to predict -- a ``.pyi`` for the raw header would
+signature zyng has no way to predict -- a ``.pyi`` for the raw header would
 describe an API that doesn't exist at the Python layer. The existing
 hand-authored ``.pyi`` convention (see ARCHITECTURE.md) still applies to
 whatever wrapper module the user writes on top of the generated ``.pxd``.
@@ -33,8 +33,8 @@ For any header that transitively touches a handful of system headers (e.g.
 headers include for ``gzprintf``; not zlib-specific, most real-world C
 libraries hit at least one of these), autopxd2 auto-imports a small helper
 ``.pxd`` from its own bundled ``autopxd.stubs`` package. That package is only
-importable from *zang's own* environment (autopxd2 is a hard dependency of
-zang itself, never propagated into a generated project's own venv -- same
+importable from *zyng's own* environment (autopxd2 is a hard dependency of
+zyng itself, never propagated into a generated project's own venv -- same
 reasoning as ``conan`` never landing in a project's own deps) -- so the
 generated ``.pxd``, cimported as-is from the *project*, would fail to
 cythonize with e.g. ``'autopxd/stubs/stdarg.pxd' not found``.
@@ -51,7 +51,7 @@ import subprocess
 from pathlib import Path
 from typing import Optional, Sequence
 
-from zang import toolexe
+from zyng import toolexe
 
 AUTOPXD = toolexe.resolve("autopxd")
 
@@ -75,10 +75,10 @@ def _run(argv: Sequence[str]) -> subprocess.CompletedProcess:
         return subprocess.run(argv, check=True)
     except FileNotFoundError as exc:
         raise RuntimeError(
-            f"could not run autopxd2 ({argv[0]!r}). zang depends on autopxd2 and "
-            "installs it automatically -- if it's still missing, your zang install "
+            f"could not run autopxd2 ({argv[0]!r}). zyng depends on autopxd2 and "
+            "installs it automatically -- if it's still missing, your zyng install "
             "may be broken (e.g. installed without its dependencies); reinstall with "
-            "'uv tool install --force zang'."
+            "'uv tool install --force zyng'."
         ) from exc
     except subprocess.CalledProcessError as exc:
         raise RuntimeError(

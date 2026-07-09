@@ -13,11 +13,11 @@ from typing import List
 import pytest
 from typer.testing import CliRunner
 
-from zang import conan, gitdep, scaffold, stubgen, uvtool
-from zang.cli import _name_from_conan_ref, _name_from_git_url, _name_from_include_dir, app
-from zang.conan import ConanPackage
-from zang.gitdep import GitDependency
-from zang.project import Project
+from zyng import conan, gitdep, scaffold, stubgen, uvtool
+from zyng.cli import _name_from_conan_ref, _name_from_git_url, _name_from_include_dir, app
+from zyng.conan import ConanPackage
+from zyng.gitdep import GitDependency
+from zyng.project import Project
 
 runner = CliRunner()
 
@@ -41,7 +41,7 @@ def _no_real_autopxd(monkeypatch):
     """Prevent add-c's automatic post-install stub generation from shelling out for real.
 
     Every add-c test that doesn't care about stub generation specifically
-    would otherwise spawn a real autopxd2 subprocess (a hard zang dependency,
+    would otherwise spawn a real autopxd2 subprocess (a hard zyng dependency,
     but still an external process not worth paying for in every unrelated
     add-c test). Tests that exercise stubgen.generate's real behavior override
     this with their own monkeypatch.
@@ -132,7 +132,7 @@ def test_commands_outside_project_error(tmp_path: Path, monkeypatch, args) -> No
     result = runner.invoke(app, args)
     assert result.exit_code != 0, f"{args} should fail outside a project"
     combined = result.output + (result.stderr if _has_stderr(result) else "")
-    assert "Not inside a zang project" in combined or "Error" in combined
+    assert "Not inside a zyng project" in combined or "Error" in combined
 
 
 def _has_stderr(result) -> bool:
@@ -294,7 +294,7 @@ def test_new_builds_extension_separately_for_visible_progress(
     tmp_path, monkeypatch, recorder
 ) -> None:
     # uv sync installs the project's own build in a hidden, captured step
-    # (only surfaced on failure) -- zang new instead syncs deps with
+    # (only surfaced on failure) -- zyng new instead syncs deps with
     # --no-install-project (visible download progress) and then builds the
     # extension itself via a plain `uv run` subprocess, which streams zig's
     # actual compile commands live.
@@ -306,13 +306,13 @@ def test_new_builds_extension_separately_for_visible_progress(
         for c in recorder
         if c["argv"] == ["uv", "run", "--no-sync", "python", "setup.py", "build_ext", "--inplace"]
     ]
-    assert build_calls, "expected zang to build the extension itself, not via uv sync"
+    assert build_calls, "expected zyng to build the extension itself, not via uv sync"
     env = build_calls[-1]["env"]
     assert env is not None and env["CC"].endswith(" -m ziglang cc"), env
 
 
 def test_new_default_uses_shared_zig_not_vendored(tmp_path, monkeypatch, recorder) -> None:
-    """By default, `zang new` shares one zig install instead of vendoring it."""
+    """By default, `zyng new` shares one zig install instead of vendoring it."""
     monkeypatch.chdir(tmp_path)
     result = runner.invoke(app, ["new", "demo", "--no-git"])
     assert result.exit_code == 0, result.output
@@ -543,14 +543,14 @@ def test_add_c_reverts_copied_files_on_pyproject_failure(tmp_path, monkeypatch) 
     monkeypatch.chdir(tmp_path)
     src_include, _ = _fake_c_dep(tmp_path, name="zlib", with_lib=False)
 
-    from zang import project as project_mod
+    from zyng import project as project_mod
 
     def boom(*args, **kwargs):
         raise RuntimeError("disk full")
 
     monkeypatch.setattr(project_mod, "update_c_dependencies", boom)
     # cli imported the name directly, so patch it there too
-    monkeypatch.setattr("zang.cli.update_c_dependencies", boom)
+    monkeypatch.setattr("zyng.cli.update_c_dependencies", boom)
 
     result = runner.invoke(app, ["add-c", "zlib", "--include", str(src_include)])
     assert result.exit_code != 0
@@ -775,7 +775,7 @@ def test_add_c_requires_include_conan_or_git(tmp_path, monkeypatch) -> None:
 
 def test_add_c_bare_name_is_conan_shorthand(tmp_path, monkeypatch) -> None:
     # No --include/--conan/--git: a bare positional NAME is shorthand for
-    # `--conan NAME`, since Conan is zang's default C/C++ dependency source.
+    # `--conan NAME`, since Conan is zyng's default C/C++ dependency source.
     _make_project(tmp_path)
     monkeypatch.chdir(tmp_path)
     package = _fake_conan_install(tmp_path, name="fmt")
@@ -982,7 +982,7 @@ def test_add_c_git_target_passed_through_and_note_printed(tmp_path, monkeypatch)
     assert cmd_result.exit_code == 0, cmd_result.output
     assert calls == ["x86_64-windows-gnu"]
     normalized_output = " ".join(cmd_result.output.split())
-    assert "zang build --target x86_64-windows-gnu" in normalized_output
+    assert "zyng build --target x86_64-windows-gnu" in normalized_output
 
 
 def test_add_c_target_without_git_errors(tmp_path, monkeypatch) -> None:

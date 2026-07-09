@@ -21,9 +21,10 @@ directories (headers/libraries you already have) copied into the project — no 
 - **Free cross-compilation.** Because the compiler is zig, retargeting to another OS/arch is a single
   flag — no extra toolchains.
 - **C/C++ deps, your way.** `zang add-c` vendors a C/C++ dependency into the project and registers
-  it in `pyproject.toml` — a local include/lib directory you already have, a package installed via
-  [Conan](https://conan.io) (`--conan <ref>`), or a git repo cloned and built with zig (`--git
-  <url>`).
+  it in `pyproject.toml`. [Conan](https://conan.io) is the default source — `zang` depends on it,
+  so `zang add-c fmt/10.2.1` just works, no flag needed — but a local include/lib directory you
+  already have (`--include`/`--lib`) or a git repo cloned and built with zig (`--git <url>`) work
+  too.
 - **Instant `cimport`.** `zang add-c` auto-generates a Cython `.pxd` from the vendored headers
   (via [autopxd2](https://pypi.org/project/autopxd2/)), so a new C dependency is `cimport`-able
   from a `.pyx` immediately — no hand-transcribing declarations to get started.
@@ -39,6 +40,10 @@ You do **not** need to install zig yourself — it's provided by the `ziglang` w
 `zang` installs it once via `uv tool install ziglang` and shares that install across every
 project; pass `--vendor-zig` to `zang new` to pin `ziglang` as that project's own dev dependency
 instead (installed into its own venv, exactly as older zang versions always did).
+
+You also do **not** need to install Conan yourself — it's a hard dependency of `zang` itself
+(pulled in alongside `typer`/`rich`/etc. when you `uv tool install zang`), since `zang add-c`
+uses it as the default C/C++ dependency source.
 
 ## Install
 
@@ -78,7 +83,7 @@ extension module.
 | `zang build` | Cythonize and compile the extension(s) in place using zig. | `--release` (`-O3`), `--target <zig-triple>` |
 | `zang add <pkgs...>` | Add Python dependency(ies) (`uv add`). | `--dev` |
 | `zang remove <pkgs...>` | Remove Python dependency(ies) (`uv remove`). | `--dev` |
-| `zang add-c [name]` | Vendor a C/C++ dependency into the project: a local include (and optionally lib) dir, a Conan package, or a git repo built with zig; also generates a `.pxd`. `name` is inferred from `--git`/`--conan`/`--include` when omitted. | `--name`, `--include`, `--lib`, `--library`, `--conan`, `--conan-option`, `--git`, `--rev`, `--build`, `--target`, `--force` |
+| `zang add-c [name]` | Vendor a C/C++ dependency into the project: a Conan package (the default -- `zang add-c fmt/10.2.1` needs no flag), a local include (and optionally lib) dir, or a git repo built with zig; also generates a `.pxd`. `name` is inferred from `--git`/`--conan`/`--include` when omitted. | `--name`, `--include`, `--lib`, `--library`, `--conan`, `--conan-option`, `--git`, `--rev`, `--build`, `--target`, `--force` |
 | `zang remove-c <name>` | Remove a registered C/C++ dependency and its copied files (including any generated `.pxd`). | `--keep-files` |
 | `zang gen-stubs <name>` | (Re)generate a Cython `.pxd` for a registered C dependency's headers. | `--header` |
 | `zang run -- <cmd...>` | Run a command inside the project venv (`uv run`). | — |
@@ -157,6 +162,28 @@ The triple is appended as `-target <triple>` to the zig `CC`, `CXX`, and `LDSHAR
 the source (a git URL's last path segment, a Conan ref's package part, or a local include dir's own
 name); pass `--name` to override the inferred value, or as an alternative to typing it positionally.
 
+**A [Conan](https://conan.io) package**, resolved and installed by reference. Conan is `zang`'s
+default C/C++ dependency source — it's a hard dependency of `zang` itself, so no separate install
+step and no flag is needed, just pass the ref positionally:
+
+```
+zang add-c fmt/10.2.1
+zang add-c zlib/1.3.1 --conan-option shared=False
+zang build
+```
+
+`--conan <ref>` still works too (e.g. for scripts that want to be explicit, or when combined with
+`--name`):
+
+```
+zang add-c --conan fmt/10.2.1
+```
+
+Names are inferred as `fmt`/`zlib` here. Conan's own `cpp_info` for the package supplies the linker
+library names automatically; pass `--library` to override them. Only the requested package's own
+headers/libraries are vendored — a package with transitive Conan dependencies needs each of those
+added with its own `add-c <ref>` call.
+
 **A local directory** you already have headers (and optionally a prebuilt library) in:
 
 ```
@@ -166,19 +193,6 @@ zang build
 
 `zlib` is inferred from the parent of `include/` here (a directory literally named `include`,
 `headers`, etc. carries no identity of its own, so the parent directory's name is used instead).
-
-**A [Conan](https://conan.io) package**, resolved and installed by reference:
-
-```
-zang add-c --conan fmt/10.2.1
-zang add-c --conan zlib/1.3.1 --conan-option shared=False
-zang build
-```
-
-Names are inferred as `fmt`/`zlib` here. Conan's own `cpp_info` for the package supplies the linker
-library names automatically; pass `--library` to override them. Only the requested package's own
-headers/libraries are vendored — a package with transitive Conan dependencies needs each of those
-added with its own `add-c --conan` call.
 
 **A git repository**, cloned and built with zig as the compiler — no system gcc/clang/MSVC, same
 guarantee as the Cython extension itself:
@@ -238,9 +252,13 @@ output (e.g. a repo named `foo` whose `CMakeLists.txt` says `project(foobar)` in
 but double check it against the real build output for a git dependency before trusting it.
 
 `--include`/`--lib`, `--conan`[`-option`], and `--git`[`--rev`/`--build`] are all mutually exclusive
-per dependency, and so are the positional `name` and `--name`. Header-only dependencies can omit
-`--lib` (local), naturally have no `lib/` output (Conan), or use `--build plain` with no `lib/` in
-the repo (git). Remove any kind with `zang remove-c <name>`.
+per dependency. When one of `--include`/`--conan`/`--git` is given, the positional `name` and
+`--name` are mutually exclusive (both set the dependency's label). When none of those flags is
+given, the positional value plays a different role instead: it's read as a Conan ref, and `--name`
+can still be passed alongside it to override the inferred label (`zang add-c fmt/10.2.1 --name
+myfmt`). Header-only dependencies can omit `--lib` (local), naturally have no `lib/` output
+(Conan), or use `--build plain` with no `lib/` in the repo (git). Remove any kind with `zang
+remove-c <name>`.
 
 `add-c` also generates `include/zlib/zlib.pxd` from the vendored headers (via
 [autopxd2](https://pypi.org/project/autopxd2/) — install it with `uv tool install autopxd2`), so

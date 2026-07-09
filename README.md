@@ -1,3 +1,5 @@
+<img alt="Zyng Logo" height=500 src="https://raw.githubusercontent.com/xess0fd00m/zyng/refs/heads/main/logo.png">
+
 # zyng
 
 Scaffold and manage **Cython projects** compiled with **zig** and managed by **uv** — no system C compiler required.

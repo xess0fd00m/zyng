@@ -7,9 +7,9 @@ hand-transcribing declarations.
 
 Uses the ``autopxd2`` CLI (PyPI package ``autopxd2``, console script
 ``autopxd``) -- a purpose-built C-header-to-``.pxd`` tool, rather than
-hand-rolling a C parser. Like ``conan``/``git``/``cmake`` for the other
-``add-c`` backends, it's an external tool the user installs themselves
-(``uv tool install autopxd2``), not a hard dependency of zang itself.
+hand-rolling a C parser. ``autopxd2`` is a hard dependency of zang itself
+(like ``conan`` for the ``add-c --conan`` backend), so it's always installed
+and on PATH alongside zang -- no separate ``uv tool install`` step.
 
 Output deliberately lives at ``include/<name>/<name>.pxd``, next to the
 dependency's vendored headers, rather than under ``src/<package>/`` --
@@ -35,7 +35,9 @@ import subprocess
 from pathlib import Path
 from typing import Optional, Sequence
 
-AUTOPXD = "autopxd"
+from zang import toolexe
+
+AUTOPXD = toolexe.resolve("autopxd")
 
 
 def _run(argv: Sequence[str]) -> subprocess.CompletedProcess:
@@ -55,8 +57,10 @@ def _run(argv: Sequence[str]) -> subprocess.CompletedProcess:
         return subprocess.run(argv, check=True)
     except FileNotFoundError as exc:
         raise RuntimeError(
-            "autopxd2 not found on PATH. Install it ('uv tool install autopxd2') to "
-            "use 'zang gen-stubs' / add-c's automatic stub generation."
+            f"could not run autopxd2 ({argv[0]!r}). zang depends on autopxd2 and "
+            "installs it automatically -- if it's still missing, your zang install "
+            "may be broken (e.g. installed without its dependencies); reinstall with "
+            "'uv tool install --force zang'."
         ) from exc
     except subprocess.CalledProcessError as exc:
         raise RuntimeError(

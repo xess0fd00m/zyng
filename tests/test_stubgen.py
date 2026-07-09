@@ -20,6 +20,20 @@ import pytest
 from zang import stubgen
 
 
+@pytest.fixture(autouse=True)
+def _pin_autopxd_executable(monkeypatch):
+    """Pin AUTOPXD to the bare name for deterministic argv assertions.
+
+    zang.stubgen.AUTOPXD is resolved once at import time against
+    sys.executable's directory (see zang.toolexe.resolve) -- which, under
+    'uv run pytest', finds a real sibling 'autopxd' script (autopxd2 is now
+    a project dependency of zang itself) and resolves to an absolute path.
+    Tests here only care about argv *shape*, not that resolution; toolexe's
+    own tests cover the resolution logic itself.
+    """
+    monkeypatch.setattr(stubgen, "AUTOPXD", "autopxd")
+
+
 def test_default_header_prefers_name_dot_h(tmp_path: Path) -> None:
     (tmp_path / "zlib.h").write_text("")
     (tmp_path / "zconf.h").write_text("")
@@ -78,7 +92,7 @@ def test_generate_raises_clear_error_when_autopxd_missing(monkeypatch, tmp_path:
         raise FileNotFoundError()
 
     monkeypatch.setattr(stubgen.subprocess, "run", fake_run)
-    with pytest.raises(RuntimeError, match="autopxd2 not found on PATH"):
+    with pytest.raises(RuntimeError, match="could not run autopxd2"):
         stubgen.generate(tmp_path, "zlib")
 
 

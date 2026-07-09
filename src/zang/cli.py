@@ -543,15 +543,16 @@ def add_c(
     console.print(f"[bold green]Added[/] C dependency [bold]{name}[/] ({detail}).")
 
     # Stub generation is a convenience, not core to registering the
-    # dependency (which already succeeded above) -- a missing/failing
-    # autopxd2 shouldn't undo that, so this is a warning, not an Exit(1).
+    # dependency (which already succeeded above) -- autopxd2 can still fail
+    # to parse an oddball header even though it's a hard zang dependency, so
+    # that shouldn't undo the successful add-c; a warning, not an Exit(1).
     try:
         stub = stubgen.generate(dest_include, name)
         console.print(f"  generated [cyan]{stub.relative_to(project.root)}[/] ('cimport {name}' from a .pyx)")
     except RuntimeError as exc:
         err_console.print(
             f"[yellow]warning:[/] could not generate stubs for '{name}': {escape(str(exc))}. "
-            f"Run 'zang gen-stubs {name}' manually once available."
+            f"Run 'zang gen-stubs {name}' manually to retry."
         )
 
     console.print("Run [cyan]zang build[/] to pick it up.")

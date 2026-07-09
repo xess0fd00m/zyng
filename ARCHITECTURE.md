@@ -15,17 +15,17 @@ The tool itself ships no compiled code.
 | `uvtool.py`   | Thin `uv ...` wrappers. **Single subprocess choke point** `_run(argv, cwd, env)`. |
 | `conan.py`    | Thin `conan ...` wrapper for `add-c`'s default (Conan) backend. `conan` is a hard `[project.dependencies]` entry, always installed alongside `zang`. Own subprocess choke point `_run(argv, cwd)`, resolving a package's include/lib dirs and linker library names from `conan install --format=json`'s graph output. |
 | `gitdep.py`   | `add-c --git` backend: clone a repo, build it with zig via generated CMake or Autotools compiler-wrapper scripts (or skip the build for `--build plain`). Own subprocess choke point `_run(argv, cwd)`. |
-| `stubgen.py`  | `add-c`'s automatic (and standalone `zang gen-stubs`) `.pxd` generation from vendored C headers, via the external `autopxd2` CLI. Own subprocess choke point `_run(argv)`. |
-| `toolexe.py`  | Resolves a hard dependency's console script (currently `conan`) as a sibling of `sys.executable` instead of trusting PATH -- see "Resolving hard-dependency executables" below. |
+| `stubgen.py`  | `add-c`'s automatic (and standalone `zang gen-stubs`) `.pxd` generation from vendored C headers, via the `autopxd2` CLI. `autopxd2` is a hard `[project.dependencies]` entry, always installed alongside `zang`. Own subprocess choke point `_run(argv)`. |
+| `toolexe.py`  | Resolves a hard dependency's console script (`conan`, `autopxd`) as a sibling of `sys.executable` instead of trusting PATH -- see "Resolving hard-dependency executables" below. |
 | `templates/`  | Real Jinja2 templates for generated projects (the developer-facing contract).  |
 
 Dependency direction: `cli` -> {`scaffold`, `project`, `builder`, `conan`,
-`gitdep`, `stubgen`}; `conan` -> `toolexe`; all `uv` shell-outs route through
-`uvtool._run`, all `conan` shell-outs through `conan._run`, all `git`/`cmake`
-shell-outs through `gitdep._run`, all `autopxd` shell-outs through
-`stubgen._run`. `builder` depends on `project`; `gitdep` depends on `builder`
-(to resolve the same shared-vs-vendored `ziglang` as everything else);
-nothing depends on `cli`.
+`gitdep`, `stubgen`}; `conan`/`stubgen` -> `toolexe`; all `uv` shell-outs
+route through `uvtool._run`, all `conan` shell-outs through `conan._run`, all
+`git`/`cmake` shell-outs through `gitdep._run`, all `autopxd` shell-outs
+through `stubgen._run`. `builder` depends on `project`; `gitdep` depends on
+`builder` (to resolve the same shared-vs-vendored `ziglang` as everything
+else); nothing depends on `cli`.
 C/C++ dependencies (`zang add-c`) come from Conan by default (a bare positional
 NAME with no other source flag is shorthand for `--conan NAME`, resolved and
 installed via the `conan` CLI -- a hard dependency of `zang` itself, not an
@@ -194,10 +194,10 @@ interpreter's venv lives alongside its own `python`, whether that venv is a
 `uv tool install` isolate or a project's own `.venv` where PATH already
 happened to cover it), falling back to the bare name -- today's PATH-lookup
 behavior -- if no such sibling exists (e.g. running from an unpackaged source
-checkout). `conan.py` calls this once at import time (`CONAN =
-toolexe.resolve("conan")`); any future hard-dependency wrapper (e.g.
-`stubgen.py`'s `autopxd2`, tracked separately) should do the same rather than
-hand-rolling its own PATH assumption.
+checkout). Both `conan.py` (`CONAN = toolexe.resolve("conan")`) and
+`stubgen.py` (`AUTOPXD = toolexe.resolve("autopxd")`) call this once at
+import time; any future hard-dependency wrapper should do the same rather
+than hand-rolling its own PATH assumption.
 
 ## C-dependency data-flow
 
@@ -274,8 +274,8 @@ zang add-c [NAME] --git URL [--rev REV] [--build cmake|configure|plain] [--targe
 
 All three backends then:
     -> stubgen.generate(): generates include/<name>/<name>.pxd (warns, does
-       not fail add-c, if autopxd2 isn't installed -- see "Header stub
-       generation" below)
+       not fail add-c, if generation fails -- e.g. autopxd2 can't parse an
+       unusual header -- see "Header stub generation" below)
 
 .pyx ──cythonize (setup.py, include_dirs/library_dirs/libraries + include_path
        from [[tool.zang.c-dependencies]])──▶ .c ──zig cc (CC/LDSHARED env)──▶ .so/.pyd
@@ -397,10 +397,11 @@ ARM aarch64` code, not host x86_64.
 
 `add-c` (and standalone `zang gen-stubs <name> [--header FILE]`, for
 regenerating after a header changes) generates `include/<name>/<name>.pxd`
-from a dependency's vendored headers via the external `autopxd2` CLI
-(`uv tool install autopxd2` -- not a hard zang dependency, same external-tool
-convention as `conan`/`git`/`cmake` for the other `add-c` backends), so a
-project's own `.pyx` can `cimport <name>` immediately.
+from a dependency's vendored headers via the `autopxd2` CLI -- a hard
+`[project.dependencies]` entry of zang itself, always installed alongside it
+(unlike `conan`/`git`/`cmake`, which stay external tools the `add-c` backends
+that need them shell out to), so a project's own `.pyx` can `cimport <name>`
+immediately with no separate install step.
 
 Three things worth recording about how this landed, each verified rather than
 assumed:

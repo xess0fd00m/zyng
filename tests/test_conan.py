@@ -18,6 +18,20 @@ import pytest
 from zang import conan
 
 
+@pytest.fixture(autouse=True)
+def _pin_conan_executable(monkeypatch):
+    """Pin CONAN to the bare name for deterministic argv assertions.
+
+    zang.conan.CONAN is resolved once at import time against sys.executable's
+    directory (see zang.toolexe.resolve) -- which, under 'uv run pytest',
+    finds a real sibling 'conan' script (conan is now a project dependency
+    of zang itself) and resolves to an absolute path. Tests here only care
+    about argv *shape*, not that resolution; toolexe's own tests cover the
+    resolution logic itself.
+    """
+    monkeypatch.setattr(conan, "CONAN", "conan")
+
+
 def _graph_json(name: str, ref: str, include: str, lib: str, libs: List[str]) -> str:
     """Build a minimal ``conan install --format=json`` payload for one package."""
     return json.dumps(
@@ -198,5 +212,5 @@ def test_run_raises_clear_error_when_conan_missing(monkeypatch, tmp_path: Path) 
 
     monkeypatch.setattr(conan.subprocess, "run", fake_run)
 
-    with pytest.raises(RuntimeError, match="conan not found on PATH"):
+    with pytest.raises(RuntimeError, match="could not run conan"):
         conan.install("zlib/1.3.1", [], tmp_path / "deploy")

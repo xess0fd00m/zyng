@@ -1,4 +1,4 @@
-"""Unit tests for zang.stubgen (default_header(), generate()).
+"""Unit tests for zyng.stubgen (default_header(), generate()).
 
 Most tests here mock ``stubgen.subprocess.run`` to avoid depending on
 whether ``autopxd2`` happens to be installed; one test
@@ -17,17 +17,17 @@ from typing import List
 
 import pytest
 
-from zang import stubgen
+from zyng import stubgen
 
 
 @pytest.fixture(autouse=True)
 def _pin_autopxd_executable(monkeypatch):
     """Pin AUTOPXD to the bare name for deterministic argv assertions.
 
-    zang.stubgen.AUTOPXD is resolved once at import time against
-    sys.executable's directory (see zang.toolexe.resolve) -- which, under
+    zyng.stubgen.AUTOPXD is resolved once at import time against
+    sys.executable's directory (see zyng.toolexe.resolve) -- which, under
     'uv run pytest', finds a real sibling 'autopxd' script (autopxd2 is now
-    a project dependency of zang itself) and resolves to an absolute path.
+    a project dependency of zyng itself) and resolves to an absolute path.
     Tests here only care about argv *shape*, not that resolution; toolexe's
     own tests cover the resolution logic itself.
     """

@@ -1,12 +1,12 @@
-"""Build script for this Cython project (scaffolded by zang).
+"""Build script for this Cython project (scaffolded by zyng).
 
 This file is intentionally self-contained and reads its configuration at build
-time from ``[tool.zang]`` in ``pyproject.toml`` (via stdlib ``tomllib``), so it
+time from ``[tool.zyng]`` in ``pyproject.toml`` (via stdlib ``tomllib``), so it
 stays in sync with the project metadata. It is invoked as::
 
     uv run python setup.py build_ext --inplace
 
-with the compiler environment (CC/CXX/LDSHARED/AR -> zig) supplied by ``zang``.
+with the compiler environment (CC/CXX/LDSHARED/AR -> zig) supplied by ``zyng``.
 
 It supports these build situations, in preference order, per module:
 
@@ -17,8 +17,8 @@ It supports these build situations, in preference order, per module:
   Cython installed) -> the shipped ``.c`` is compiled directly. ``MANIFEST.in``
   ships ``.pyx``/``.py`` and the generated ``.c`` in the sdist.
 
-C/C++ dependencies added via ``zang add-c`` are read straight out of
-``[[tool.zang.c-dependencies]]`` -- each entry is a project-root-relative
+C/C++ dependencies added via ``zyng add-c`` are read straight out of
+``[[tool.zyng.c-dependencies]]`` -- each entry is a project-root-relative
 ``include``/``lib`` directory pair plus a ``libraries`` list, applied to every
 ``Extension`` in this project.
 """
@@ -65,10 +65,10 @@ ROOT = Path(__file__).parent.resolve()
 with open(ROOT / "pyproject.toml", "rb") as fh:
     _pyproject = tomllib.load(fh)
 
-_zang = _pyproject["tool"]["zang"]
-PACKAGE = _zang["package"]
-MODULES = _zang.get("modules", ["_core"])
-C_DEPENDENCIES = _zang.get("c-dependencies", [])
+_zyng = _pyproject["tool"]["zyng"]
+PACKAGE = _zyng["package"]
+MODULES = _zyng.get("modules", ["_core"])
+C_DEPENDENCIES = _zyng.get("c-dependencies", [])
 
 include_dirs = []
 library_dirs = []
@@ -142,7 +142,7 @@ if any(needs_cythonize for _src, needs_cythonize in _sources):
     # include_dirs on the Extension only reaches the C compiler's -I flags;
     # Cython's own cimport/.pxd search path is separate and needs
     # include_path explicitly, or a cimport of a c-dependency's vendored
-    # (or generated, see `zang gen-stubs`) .pxd fails to resolve even though
+    # (or generated, see `zyng gen-stubs`) .pxd fails to resolve even though
     # the same directory is already an Extension include dir.
     ext_modules = cythonize(extensions, language_level="3", include_path=include_dirs)
 else:

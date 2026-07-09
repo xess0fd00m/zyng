@@ -1,24 +1,24 @@
-"""Project location, loading, and ``[tool.zang]`` config access.
+"""Project location, loading, and ``[tool.zyng]`` config access.
 
-A *zang project* is any directory tree whose ``pyproject.toml`` contains a
-``[tool.zang]`` table. The :class:`Project` object is the in-memory view of that
+A *zyng project* is any directory tree whose ``pyproject.toml`` contains a
+``[tool.zyng]`` table. The :class:`Project` object is the in-memory view of that
 configuration plus the resolved filesystem layout.
 
-``[tool.zang]`` schema:
+``[tool.zyng]`` schema:
     package        : str          import package name (the ``src/<package>/`` dir).
     modules        : list[str]    Cython module names compiled into the package; each
                                    ``<m>`` maps to ``src/<package>/<m>.pyx`` and the
                                    extension ``<package>.<m>``.
     c-dependencies : list[table]  C/C++ dependencies (see :class:`CDependency`), vendored
                                    into ``include/<name>`` / ``lib/<name>`` by
-                                   ``zang add-c``. An empty list means no C deps. Each
+                                   ``zyng add-c``. An empty list means no C deps. Each
                                    entry optionally carries a ``source`` table (see
                                    :class:`CDependencySource`) recording where it came from
                                    -- omitted means a plain local directory (``add-c``'s
                                    original ``--include``/``--lib`` behavior).
     vendor-zig     : bool         Whether this project pins its own ``ziglang`` dev
-                                   dependency (``zang new --vendor-zig``) instead of
-                                   using the ``ziglang`` env shared across all zang
+                                   dependency (``zyng new --vendor-zig``) instead of
+                                   using the ``ziglang`` env shared across all zyng
                                    projects. Defaults to False (shared).
 
 Reads/writes inside the tool use ``tomlkit`` so that round-trip edits preserve the
@@ -45,7 +45,7 @@ class CDependencySource:
     """Where a :class:`CDependency` came from, and how to re-fetch it.
 
     Absent on a :class:`CDependency` entirely means "local": a plain directory
-    vendored by ``zang add-c --include``/``--lib`` with nothing to re-fetch.
+    vendored by ``zyng add-c --include``/``--lib`` with nothing to re-fetch.
     When present, ``kind`` discriminates which of the other fields apply:
 
     Attributes:
@@ -101,7 +101,7 @@ class CDependencySource:
 
 @dataclass
 class CDependency:
-    """A C/C++ dependency registered via ``zang add-c``.
+    """A C/C++ dependency registered via ``zyng add-c``.
 
     Attributes:
         name: Dependency name; also the subdirectory name under ``include/``/``lib/``.
@@ -148,13 +148,13 @@ class CDependency:
 
 @dataclass
 class Project:
-    """Resolved view of a zang project.
+    """Resolved view of a zyng project.
 
     Attributes:
         root: Project root (directory containing ``pyproject.toml``).
         package: Import package name (``src/<package>/``).
         modules: Cython module names (each compiled to ``<package>.<module>``).
-        c_dependencies: Local C/C++ dependencies from ``[tool.zang]``
+        c_dependencies: Local C/C++ dependencies from ``[tool.zyng]``
             ``c-dependencies``. Empty list means no C/C++ deps.
         vendor_zig: Whether this project pins its own ``ziglang`` dev
             dependency rather than using the env shared across projects.
@@ -177,7 +177,7 @@ class Project:
             The loaded :class:`Project`.
 
         Raises:
-            FileNotFoundError: If no ``[tool.zang]`` project is found.
+            FileNotFoundError: If no ``[tool.zyng]`` project is found.
         """
         return cls.load(find_root(start))
 
@@ -186,13 +186,13 @@ class Project:
         """Load a project given its root directory.
 
         Args:
-            root: Directory containing ``pyproject.toml`` with ``[tool.zang]``.
+            root: Directory containing ``pyproject.toml`` with ``[tool.zyng]``.
 
         Returns:
             The loaded :class:`Project`.
         """
         root = Path(root).resolve()
-        table = read_zang_table(root / PYPROJECT_NAME)
+        table = read_zyng_table(root / PYPROJECT_NAME)
         package = str(table["package"])
         modules = [str(m) for m in table.get("modules", ["_core"])]
         c_dependencies = [
@@ -239,8 +239,8 @@ class Project:
         return None
 
 
-def _has_zang_table(pyproject: Path) -> bool:
-    """Return True if ``pyproject`` exists and contains a ``[tool.zang]`` table."""
+def _has_zyng_table(pyproject: Path) -> bool:
+    """Return True if ``pyproject`` exists and contains a ``[tool.zyng]`` table."""
     if not pyproject.is_file():
         return False
     try:
@@ -248,11 +248,11 @@ def _has_zang_table(pyproject: Path) -> bool:
     except Exception:
         return False
     tool = doc.get("tool")
-    return isinstance(tool, Mapping) and "zang" in tool
+    return isinstance(tool, Mapping) and "zyng" in tool
 
 
 def find_root(start: Optional[Path] = None) -> Path:
-    """Walk up from ``start`` to the nearest ``[tool.zang]`` project root.
+    """Walk up from ``start`` to the nearest ``[tool.zyng]`` project root.
 
     Args:
         start: Directory to begin the search; defaults to the current directory.
@@ -266,36 +266,36 @@ def find_root(start: Optional[Path] = None) -> Path:
     current = Path(start) if start is not None else Path.cwd()
     current = current.resolve()
     for directory in [current, *current.parents]:
-        if _has_zang_table(directory / PYPROJECT_NAME):
+        if _has_zyng_table(directory / PYPROJECT_NAME):
             return directory
     raise FileNotFoundError(
-        "Not inside a zang project: no pyproject.toml with a [tool.zang] table "
+        "Not inside a zyng project: no pyproject.toml with a [tool.zyng] table "
         f"was found in {current} or any parent directory."
     )
 
 
-def read_zang_table(pyproject: Path) -> Mapping[str, Any]:
-    """Read the ``[tool.zang]`` table from ``pyproject`` using tomlkit.
+def read_zyng_table(pyproject: Path) -> Mapping[str, Any]:
+    """Read the ``[tool.zyng]`` table from ``pyproject`` using tomlkit.
 
     Args:
         pyproject: Path to a ``pyproject.toml``.
 
     Returns:
-        The ``[tool.zang]`` table as a mapping.
+        The ``[tool.zyng]`` table as a mapping.
     """
     doc = tomlkit.parse(Path(pyproject).read_text(encoding="utf-8"))
     try:
-        return doc["tool"]["zang"]
+        return doc["tool"]["zyng"]
     except (KeyError, TypeError) as exc:
-        raise FileNotFoundError(f"{pyproject} has no [tool.zang] table.") from exc
+        raise FileNotFoundError(f"{pyproject} has no [tool.zyng] table.") from exc
 
 
-def write_zang_table(pyproject: Path, data: Mapping[str, Any]) -> None:
-    """Merge ``data`` into the ``[tool.zang]`` table, preserving formatting.
+def write_zyng_table(pyproject: Path, data: Mapping[str, Any]) -> None:
+    """Merge ``data`` into the ``[tool.zyng]`` table, preserving formatting.
 
     Args:
         pyproject: Path to a ``pyproject.toml`` to edit in place.
-        data: Keys/values to set under ``[tool.zang]``.
+        data: Keys/values to set under ``[tool.zyng]``.
     """
     pyproject = Path(pyproject)
     doc = tomlkit.parse(pyproject.read_text(encoding="utf-8"))
@@ -303,17 +303,17 @@ def write_zang_table(pyproject: Path, data: Mapping[str, Any]) -> None:
     if tool is None:
         tool = tomlkit.table(is_super_table=True)
         doc["tool"] = tool
-    zang = tool.get("zang")
-    if zang is None:
-        zang = tomlkit.table()
-        tool["zang"] = zang
+    zyng = tool.get("zyng")
+    if zyng is None:
+        zyng = tomlkit.table()
+        tool["zyng"] = zyng
     for key, value in data.items():
-        zang[key] = value
+        zyng[key] = value
     pyproject.write_text(tomlkit.dumps(doc), encoding="utf-8")
 
 
 def update_c_dependencies(pyproject: Path, deps: List[CDependency]) -> None:
-    """Overwrite ``[tool.zang.c-dependencies]`` as a TOML array of tables.
+    """Overwrite ``[tool.zyng.c-dependencies]`` as a TOML array of tables.
 
     Args:
         pyproject: Path to a ``pyproject.toml`` to edit in place.
@@ -325,10 +325,10 @@ def update_c_dependencies(pyproject: Path, deps: List[CDependency]) -> None:
     if tool is None:
         tool = tomlkit.table(is_super_table=True)
         doc["tool"] = tool
-    zang = tool.get("zang")
-    if zang is None:
-        zang = tomlkit.table()
-        tool["zang"] = zang
+    zyng = tool.get("zyng")
+    if zyng is None:
+        zyng = tomlkit.table()
+        tool["zyng"] = zyng
 
     aot = tomlkit.aot()
     for dep in deps:
@@ -336,5 +336,5 @@ def update_c_dependencies(pyproject: Path, deps: List[CDependency]) -> None:
         for key, value in dep.to_dict().items():
             table[key] = value
         aot.append(table)
-    zang["c-dependencies"] = aot
+    zyng["c-dependencies"] = aot
     pyproject.write_text(tomlkit.dumps(doc), encoding="utf-8")

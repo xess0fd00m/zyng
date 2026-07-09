@@ -12,7 +12,7 @@ import subprocess
 from pathlib import Path
 from typing import List, NamedTuple, Optional, Sequence
 
-from zang import toolexe
+from zyng import toolexe
 
 CONAN = toolexe.resolve("conan")
 
@@ -35,10 +35,10 @@ def _run(argv: Sequence[str], cwd: Optional[Path] = None) -> subprocess.Complete
         )
     except FileNotFoundError as exc:
         raise RuntimeError(
-            f"could not run conan ({argv[0]!r}). zang depends on Conan (https://conan.io) "
-            "and installs it automatically -- if it's still missing, your zang install "
+            f"could not run conan ({argv[0]!r}). zyng depends on Conan (https://conan.io) "
+            "and installs it automatically -- if it's still missing, your zyng install "
             "may be broken (e.g. installed without its dependencies); reinstall with "
-            "'uv tool install --force zang'."
+            "'uv tool install --force zyng'."
         ) from exc
     except subprocess.CalledProcessError as exc:
         raise RuntimeError(
@@ -93,7 +93,7 @@ def install(ref: str, options: Sequence[str], deploy_dir: Path) -> ConanPackage:
         automatically and must be added with their own ``add-c --conan`` call.
         A package with more than one ``includedirs``/``libdirs`` entry only
         has its first entry reflected here, matching the single-directory
-        shape of ``[[tool.zang.c-dependencies]]``.
+        shape of ``[[tool.zyng.c-dependencies]]``.
 
         Linker names are aggregated from *every* ``cpp_info`` entry, not just
         ``root``: packages that model themselves with Conan components (e.g.

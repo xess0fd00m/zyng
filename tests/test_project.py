@@ -1,4 +1,4 @@
-"""Unit tests for zang.project (find_root, tomlkit round-trip, C-dep schema)."""
+"""Unit tests for zyng.project (find_root, tomlkit round-trip, C-dep schema)."""
 
 from __future__ import annotations
 
@@ -6,15 +6,15 @@ from pathlib import Path
 
 import pytest
 
-from zang import scaffold
-from zang.project import (
+from zyng import scaffold
+from zyng.project import (
     CDependency,
     CDependencySource,
     Project,
     find_root,
-    read_zang_table,
+    read_zyng_table,
     update_c_dependencies,
-    write_zang_table,
+    write_zyng_table,
 )
 
 
@@ -47,11 +47,11 @@ def test_project_load_parses_empty_c_dependencies(tmp_path: Path) -> None:
     assert project.c_dependencies == []
 
 
-def test_write_zang_table_preserves_other_keys(tmp_path: Path) -> None:
+def test_write_zyng_table_preserves_other_keys(tmp_path: Path) -> None:
     _make_project(tmp_path)
     pyproject = tmp_path / "pyproject.toml"
-    write_zang_table(pyproject, {"modules": ["_core", "_extra"]})
-    table = read_zang_table(pyproject)
+    write_zyng_table(pyproject, {"modules": ["_core", "_extra"]})
+    table = read_zyng_table(pyproject)
     assert table["modules"] == ["_core", "_extra"]
     assert table["package"] == "demo"
 
@@ -87,7 +87,7 @@ def test_update_c_dependencies_emits_array_of_tables(tmp_path: Path) -> None:
     pyproject = tmp_path / "pyproject.toml"
     update_c_dependencies(pyproject, [CDependency(name="zlib", include="include/zlib")])
     text = pyproject.read_text()
-    assert "[[tool.zang.c-dependencies]]" in text
+    assert "[[tool.zyng.c-dependencies]]" in text
 
 
 def test_update_c_dependencies_can_remove_entries(tmp_path: Path) -> None:

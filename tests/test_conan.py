@@ -1,4 +1,4 @@
-"""Unit tests for zang.conan (install(), argv construction, error handling).
+"""Unit tests for zyng.conan (install(), argv construction, error handling).
 
 Hermetic: monkeypatches ``conan.subprocess.run`` to return canned
 ``CompletedProcess`` results shaped like real Conan 2.x output (verified
@@ -15,17 +15,17 @@ from typing import List, Optional
 
 import pytest
 
-from zang import conan
+from zyng import conan
 
 
 @pytest.fixture(autouse=True)
 def _pin_conan_executable(monkeypatch):
     """Pin CONAN to the bare name for deterministic argv assertions.
 
-    zang.conan.CONAN is resolved once at import time against sys.executable's
-    directory (see zang.toolexe.resolve) -- which, under 'uv run pytest',
+    zyng.conan.CONAN is resolved once at import time against sys.executable's
+    directory (see zyng.toolexe.resolve) -- which, under 'uv run pytest',
     finds a real sibling 'conan' script (conan is now a project dependency
-    of zang itself) and resolves to an absolute path. Tests here only care
+    of zyng itself) and resolves to an absolute path. Tests here only care
     about argv *shape*, not that resolution; toolexe's own tests cover the
     resolution logic itself.
     """
@@ -58,7 +58,7 @@ def _graph_json(name: str, ref: str, include: str, lib: str, libs: List[str]) ->
 
 @pytest.fixture
 def fake_conan_run(monkeypatch):
-    """Patch subprocess.run inside zang.conan; returns a list of recorded argv."""
+    """Patch subprocess.run inside zyng.conan; returns a list of recorded argv."""
     calls: List[List[str]] = []
     state = {"stdout": "", "returncode": 0}
 

@@ -33,8 +33,10 @@ def _run(argv: Sequence[str], cwd: Optional[Path] = None) -> subprocess.Complete
         )
     except FileNotFoundError as exc:
         raise RuntimeError(
-            "conan not found on PATH. Install Conan (https://conan.io) to use "
-            "'zang add-c --conan'."
+            "conan not found on PATH. zang depends on Conan (https://conan.io) and "
+            "installs it automatically -- if it's still missing, your zang install "
+            "may be broken (e.g. installed without its dependencies); reinstall with "
+            "'uv tool install --force zang' or 'pip install --force-reinstall conan'."
         ) from exc
     except subprocess.CalledProcessError as exc:
         raise RuntimeError(

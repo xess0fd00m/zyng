@@ -13,7 +13,7 @@ The tool itself ships no compiled code.
 | `scaffold.py` | Render `templates/*.j2` to disk; name -> package slug normalisation.            |
 | `builder.py`  | The zig compiler env contract (`zig_env`), shared-vs-vendored `ziglang` resolution (`ziglang_python`) + `build()` orchestration. |
 | `uvtool.py`   | Thin `uv ...` wrappers. **Single subprocess choke point** `_run(argv, cwd, env)`. |
-| `conan.py`    | Thin `conan ...` wrapper for the `--conan` backend of `add-c`. Own subprocess choke point `_run(argv, cwd)`, resolving a package's include/lib dirs and linker library names from `conan install --format=json`'s graph output. |
+| `conan.py`    | Thin `conan ...` wrapper for `add-c`'s default (Conan) backend. `conan` is a hard `[project.dependencies]` entry, always installed alongside `zang`. Own subprocess choke point `_run(argv, cwd)`, resolving a package's include/lib dirs and linker library names from `conan install --format=json`'s graph output. |
 | `gitdep.py`   | `add-c --git` backend: clone a repo, build it with zig via generated CMake or Autotools compiler-wrapper scripts (or skip the build for `--build plain`). Own subprocess choke point `_run(argv, cwd)`. |
 | `stubgen.py`  | `add-c`'s automatic (and standalone `zang gen-stubs`) `.pxd` generation from vendored C headers, via the external `autopxd2` CLI. Own subprocess choke point `_run(argv)`. |
 | `templates/`  | Real Jinja2 templates for generated projects (the developer-facing contract).  |
@@ -24,10 +24,12 @@ Dependency direction: `cli` -> {`scaffold`, `project`, `builder`, `conan`,
 `gitdep._run`, all `autopxd` shell-outs through `stubgen._run`. `builder`
 depends on `project`; `gitdep` depends on `builder` (to resolve the same
 shared-vs-vendored `ziglang` as everything else); nothing depends on `cli`.
-C/C++ dependencies (`zang add-c`) come from a local directory (plain vendored
-files, no resolver), from Conan (`--conan <ref>`, resolved and installed via
-the `conan` CLI), or from git (`--git <url>`, cloned and optionally built via
-the `gitdep` module); see "C-dependency data-flow" below. `.pxd` *generation*
+C/C++ dependencies (`zang add-c`) come from Conan by default (a bare positional
+NAME with no other source flag is shorthand for `--conan NAME`, resolved and
+installed via the `conan` CLI -- a hard dependency of `zang` itself, not an
+optional external tool), from a local directory (plain vendored files, no
+resolver, via `--include`/`--lib`), or from git (`--git <url>`, cloned and
+optionally built via the `gitdep` module); see "C-dependency data-flow" below. `.pxd` *generation*
 from a dependency's headers is automated regardless of which of the three
 backends vendored it (see "Header stub generation" below).
 
@@ -181,7 +183,11 @@ zang add-c [NAME] --include DIR [--lib DIR] [--library LIB]...
     -> project.update_c_dependencies() appends [[tool.zang.c-dependencies]]
        (no `source` -- plain local directory)
 
-zang add-c [NAME] --conan <ref> [--conan-option OPT]... [--library LIB]...
+zang add-c <ref> [--conan-option OPT]... [--library LIB]...  (equivalently: --conan <ref>)
+    -> a bare positional with no --include/--conan/--git is shorthand for
+       --conan <ref> -- resolved before any other flag validation, so the
+       positional is then consumed as the ref (not a --name-equivalent label);
+       --name still works alongside it to override the inferred label
     -> NAME inferred from <ref>'s package part if omitted (e.g. "fmt" from
        "fmt/10.2.1"); --name NAME is an explicit override
     -> conan.install(ref, options, tmp_deploy_dir): `conan install --requires=<ref>

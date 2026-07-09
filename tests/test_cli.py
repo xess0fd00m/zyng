@@ -765,11 +765,49 @@ def test_add_c_conan_option_without_conan_errors(tmp_path, monkeypatch) -> None:
     assert result.exit_code != 0
 
 
-def test_add_c_requires_include_or_conan(tmp_path, monkeypatch) -> None:
+def test_add_c_requires_include_conan_or_git(tmp_path, monkeypatch) -> None:
     _make_project(tmp_path)
     monkeypatch.chdir(tmp_path)
-    result = runner.invoke(app, ["add-c", "zlib"])
+    result = runner.invoke(app, ["add-c"])
     assert result.exit_code != 0
+
+
+def test_add_c_bare_name_is_conan_shorthand(tmp_path, monkeypatch) -> None:
+    # No --include/--conan/--git: a bare positional NAME is shorthand for
+    # `--conan NAME`, since Conan is zang's default C/C++ dependency source.
+    _make_project(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    package = _fake_conan_install(tmp_path, name="fmt")
+
+    calls = []
+
+    def fake_install(ref, options, deploy_dir):
+        calls.append((ref, list(options)))
+        return package
+
+    monkeypatch.setattr(conan, "install", fake_install)
+
+    result = runner.invoke(app, ["add-c", "fmt/10.2.1"])
+    assert result.exit_code == 0, result.output
+    assert calls == [("fmt/10.2.1", [])]
+
+    dep = Project.load(tmp_path).find_c_dependency("fmt")
+    assert dep is not None
+    assert dep.source is not None
+    assert dep.source.kind == "conan"
+    assert dep.source.ref == "fmt/10.2.1"
+
+
+def test_add_c_bare_name_conan_shorthand_with_name_override(tmp_path, monkeypatch) -> None:
+    _make_project(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    package = _fake_conan_install(tmp_path, name="fmt")
+    monkeypatch.setattr(conan, "install", lambda ref, options, deploy_dir: package)
+
+    result = runner.invoke(app, ["add-c", "fmt/10.2.1", "--name", "myfmt"])
+    assert result.exit_code == 0, result.output
+    assert Project.load(tmp_path).find_c_dependency("myfmt") is not None
+    assert Project.load(tmp_path).find_c_dependency("fmt") is None
 
 
 def test_add_c_conan_install_failure_reports_error(tmp_path, monkeypatch) -> None:

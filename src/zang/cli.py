@@ -5,7 +5,7 @@ Command map (CLI name -> function):
     build      -> build        compile the Cython extension(s) via zig
     add        -> add          add a Python dependency (uv add)
     remove     -> remove       remove a Python dependency (uv remove)
-    add-c      -> add_c        add a C/C++ dependency (local dir, --conan <ref>, or --git <url>)
+    add-c      -> add_c        add a C/C++ dependency (Conan <ref> by default, --include <dir>, or --git <url>)
     remove-c   -> remove_c     remove a local C/C++ dependency
     gen-stubs  -> gen_stubs    generate a Cython .pxd from a C dependency's headers
     run        -> run          run a command inside the project venv (uv run)
@@ -246,8 +246,10 @@ def remove(
 def add_c(
     name: Optional[str] = typer.Argument(
         None,
-        help="Name for this C/C++ dependency. Inferred from --git/--conan/--include when "
-        "omitted -- override with --name instead of passing it positionally.",
+        help="With --include/--conan/--git: name for this C/C++ dependency (inferred "
+        "from --git/--conan/--include when omitted -- override with --name instead of "
+        "passing it positionally). Alone, with no source flag: a Conan ref, shorthand "
+        "for --conan, e.g. 'zang add-c fmt/10.2.1'.",
     ),
     name_opt: Optional[str] = typer.Option(
         None,
@@ -315,8 +317,20 @@ def add_c(
         help="Overwrite an existing dependency with the same name.",
     ),
 ) -> None:
-    """Vendor a C/C++ dependency (local directory, a Conan package, or a git checkout) and register it."""
+    """Vendor a C/C++ dependency (a Conan package by default, a local directory, or a git checkout) and register it."""
     project = _load_project()
+
+    sources_given = sum(x is not None for x in (conan_ref, git_url, include))
+
+    # Conan is zang's default C/C++ dependency source: a bare positional NAME
+    # with no --include/--conan/--git is shorthand for `--conan NAME`, so
+    # `zang add-c fmt/10.2.1` needs no flag at all. Once consumed as a ref,
+    # it no longer plays its other role (a label override), freeing --name
+    # to still set one, e.g. `zang add-c fmt/10.2.1 --name myfmt`.
+    if sources_given == 0 and name is not None:
+        conan_ref = name
+        name = None
+        sources_given = 1
 
     if name is not None and name_opt is not None:
         err_console.print(
@@ -325,7 +339,6 @@ def add_c(
         raise typer.Exit(1)
     explicit_name = name if name is not None else name_opt
 
-    sources_given = sum(x is not None for x in (conan_ref, git_url, include))
     if conan_ref is not None and git_url is not None:
         err_console.print("[bold red]Error:[/] --conan and --git are mutually exclusive.")
         raise typer.Exit(1)
@@ -337,7 +350,8 @@ def add_c(
     if sources_given == 0:
         err_console.print(
             "[bold red]Error:[/] pass one of --include DIR (local dependency), "
-            "--conan REF (e.g. --conan fmt/10.2.1), or --git URL."
+            "a Conan ref (e.g. 'zang add-c fmt/10.2.1', shorthand for --conan fmt/10.2.1), "
+            "or --git URL."
         )
         raise typer.Exit(1)
     if conan_ref is None and conan_option:

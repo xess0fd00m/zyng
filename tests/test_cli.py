@@ -41,9 +41,10 @@ def _no_real_autopxd(monkeypatch):
     """Prevent add-c's automatic post-install stub generation from shelling out for real.
 
     Every add-c test that doesn't care about stub generation specifically
-    would otherwise depend on whether autopxd2 happens to be installed
-    wherever tests run. Tests that exercise stubgen.generate's real behavior
-    override this with their own monkeypatch.
+    would otherwise spawn a real autopxd2 subprocess (a hard zang dependency,
+    but still an external process not worth paying for in every unrelated
+    add-c test). Tests that exercise stubgen.generate's real behavior override
+    this with their own monkeypatch.
     """
     monkeypatch.setattr(
         stubgen, "generate", lambda include_dir, name, header=None: include_dir / f"{name}.pxd"
@@ -584,7 +585,7 @@ def test_add_c_stub_generation_failure_is_a_warning_not_fatal(tmp_path, monkeypa
     src_include, _ = _fake_c_dep(tmp_path, name="zlib", with_lib=False)
 
     def boom(include_dir, name, header=None):
-        raise RuntimeError("autopxd2 not found on PATH")
+        raise RuntimeError("'autopxd -I ... zlib.h zlib.pxd' failed (exit 1); see autopxd2's output above.")
 
     monkeypatch.setattr(stubgen, "generate", boom)
 

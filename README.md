@@ -26,8 +26,9 @@ directories (headers/libraries you already have) copied into the project — no 
   already have (`--include`/`--lib`) or a git repo cloned and built with zig (`--git <url>`) work
   too.
 - **Instant `cimport`.** `zang add-c` auto-generates a Cython `.pxd` from the vendored headers
-  (via [autopxd2](https://pypi.org/project/autopxd2/)), so a new C dependency is `cimport`-able
-  from a `.pyx` immediately — no hand-transcribing declarations to get started.
+  (via [autopxd2](https://pypi.org/project/autopxd2/), a hard dependency of `zang` itself — no
+  separate install step), so a new C dependency is `cimport`-able from a `.pyx` immediately — no
+  hand-transcribing declarations to get started.
 - **Typed extensions.** Every scaffolded module ships a hand-authored `.pyi` stub next to the
   compiled `.so`/`.pyd`, so IDEs and type checkers see real signatures.
 
@@ -44,6 +45,10 @@ instead (installed into its own venv, exactly as older zang versions always did)
 You also do **not** need to install Conan yourself — it's a hard dependency of `zang` itself
 (pulled in alongside `typer`/`rich`/etc. when you `uv tool install zang`), since `zang add-c`
 uses it as the default C/C++ dependency source.
+
+You also do **not** need to install autopxd2 yourself — it's a hard dependency of `zang` itself
+(pulled in alongside `typer`/`rich`/etc. when you `uv tool install zang`), since `zang add-c`/`zang
+gen-stubs` use it to generate `.pxd` stubs.
 
 ## Install
 
@@ -261,8 +266,9 @@ myfmt`). Header-only dependencies can omit `--lib` (local), naturally have no `l
 remove-c <name>`.
 
 `add-c` also generates `include/zlib/zlib.pxd` from the vendored headers (via
-[autopxd2](https://pypi.org/project/autopxd2/) — install it with `uv tool install autopxd2`), so
-you can `cimport zlib` from a `.pyx` right away instead of hand-transcribing declarations:
+[autopxd2](https://pypi.org/project/autopxd2/), a hard dependency of `zang` itself — nothing to
+install separately), so you can `cimport zlib` from a `.pyx` right away instead of
+hand-transcribing declarations:
 
 ```cython
 cimport zlib
@@ -271,10 +277,11 @@ def compress_bound(size_t n):
     return zlib.compressBound(n)
 ```
 
-Stub generation is a convenience, not a requirement — if autopxd2 isn't installed, `add-c` still
-succeeds and prints a warning; run `zang gen-stubs <name>` once it's available, or after editing a
-vendored header, to (re)generate it. Pass `--header <file>` if a dependency ships more than one
-top-level header and `<name>.h` isn't the right one to parse.
+Stub generation is a convenience, not core to registering the dependency — if it fails (e.g.
+autopxd2 can't parse an unusual header), `add-c` still succeeds and prints a warning; run `zang
+gen-stubs <name>` to retry, or after editing a vendored header, to (re)generate it. Pass `--header
+<file>` if a dependency ships more than one top-level header and `<name>.h` isn't the right one to
+parse.
 
 Only a `.pxd` is generated, not a `.pyi` — a `cdef extern from` declaration isn't callable from
 plain Python at all without a hand-written `def`/`cpdef` wrapper in your own `.pyx`, so a `.pyi`

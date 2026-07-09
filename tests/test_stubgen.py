@@ -59,10 +59,17 @@ def test_default_header_raises_when_ambiguous(tmp_path: Path) -> None:
 
 @pytest.fixture
 def fake_subprocess_run(monkeypatch):
+    """Fake a successful autopxd2 run -- writes a plausible .pxd to argv[-1].
+
+    generate() reads the output file back afterwards (to check for/rewrite
+    autopxd.stubs imports), so the fake has to actually produce one, like the
+    real autopxd CLI would.
+    """
     calls: List[List[str]] = []
 
     def fake_run(argv, check=True):
         calls.append([str(a) for a in argv])
+        Path(argv[-1]).write_text("cdef extern from *:\n    pass\n")
         return subprocess.CompletedProcess(argv, 0)
 
     monkeypatch.setattr(stubgen.subprocess, "run", fake_run)
@@ -122,3 +129,82 @@ def test_generate_against_real_autopxd2(tmp_path: Path) -> None:
     assert "int mylib_add(int a, int b)" in content
     assert "point_t mylib_make_point(int a, int b)" in content
     assert "point_t" in content and "int a" in content and "int b" in content
+
+
+# --- vendoring autopxd2's bundled stub .pxd imports (issue #61) -------------
+
+
+def test_vendor_autopxd_stubs_noop_when_no_stub_imports(tmp_path: Path) -> None:
+    text = "cdef extern from \"foo.h\":\n    int foo()\n"
+    assert stubgen._vendor_autopxd_stubs(text, tmp_path) == text
+    assert not (tmp_path / "_autopxd_stubs").exists()
+
+
+def test_vendor_autopxd_stubs_rewrites_import_and_copies_file(tmp_path: Path) -> None:
+    text = (
+        "from autopxd.stubs.stdarg cimport va_list\n\n"
+        "cdef extern from \"foo.h\":\n"
+        "    int foo(va_list args)\n"
+    )
+
+    rewritten = stubgen._vendor_autopxd_stubs(text, tmp_path)
+
+    assert "from autopxd.stubs.stdarg cimport" not in rewritten
+    assert "from _autopxd_stubs.stdarg cimport va_list" in rewritten
+    vendored = tmp_path / "_autopxd_stubs" / "stdarg.pxd"
+    assert vendored.is_file()
+    assert "va_list" in vendored.read_text()
+
+
+def test_vendor_autopxd_stubs_handles_multiple_distinct_modules(tmp_path: Path) -> None:
+    text = (
+        "from autopxd.stubs.stdarg cimport va_list\n"
+        "from autopxd.stubs.pthread cimport pthread_t\n"
+        "from autopxd.stubs.stdarg cimport va_list\n"  # duplicate import line
+    )
+
+    rewritten = stubgen._vendor_autopxd_stubs(text, tmp_path)
+
+    assert "from _autopxd_stubs.stdarg cimport va_list" in rewritten
+    assert "from _autopxd_stubs.pthread cimport pthread_t" in rewritten
+    assert (tmp_path / "_autopxd_stubs" / "stdarg.pxd").is_file()
+    assert (tmp_path / "_autopxd_stubs" / "pthread.pxd").is_file()
+
+
+def test_generate_vendors_stub_import_from_fake_autopxd_output(
+    monkeypatch, tmp_path: Path
+) -> None:
+    (tmp_path / "zlib.h").write_text("")
+
+    def fake_run(argv, check=True):
+        Path(argv[-1]).write_text(
+            "from autopxd.stubs.stdarg cimport va_list\n\n"
+            "cdef extern from \"zlib.h\":\n"
+            "    int f(va_list args)\n"
+        )
+        return subprocess.CompletedProcess(argv, 0)
+
+    monkeypatch.setattr(stubgen.subprocess, "run", fake_run)
+
+    output = stubgen.generate(tmp_path, "zlib")
+    content = output.read_text()
+    assert "from autopxd.stubs.stdarg cimport" not in content
+    assert "from _autopxd_stubs.stdarg cimport va_list" in content
+    assert (tmp_path / "_autopxd_stubs" / "stdarg.pxd").is_file()
+
+
+@pytest.mark.skipif(shutil.which("autopxd") is None, reason="autopxd2 not installed")
+def test_generate_against_real_autopxd2_vendors_stdarg_stub(tmp_path: Path) -> None:
+    # zlib.h itself hits this via <stdio.h>'s gz*printf declarations (see
+    # issue #61) -- a minimal repro doesn't need zlib, just something that
+    # transitively pulls in <stdarg.h>.
+    (tmp_path / "vararg.h").write_text(
+        "#include <stdarg.h>\nint my_vararg(int count, va_list args);\n"
+    )
+
+    output = stubgen.generate(tmp_path, "vararg")
+    content = output.read_text()
+
+    assert "from autopxd.stubs." not in content
+    assert "from _autopxd_stubs.stdarg cimport va_list" in content
+    assert (tmp_path / "_autopxd_stubs" / "stdarg.pxd").is_file()

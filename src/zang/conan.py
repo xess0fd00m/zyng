@@ -12,7 +12,9 @@ import subprocess
 from pathlib import Path
 from typing import List, NamedTuple, Optional, Sequence
 
-CONAN = "conan"
+from zang import toolexe
+
+CONAN = toolexe.resolve("conan")
 
 
 def _run(argv: Sequence[str], cwd: Optional[Path] = None) -> subprocess.CompletedProcess:
@@ -33,10 +35,10 @@ def _run(argv: Sequence[str], cwd: Optional[Path] = None) -> subprocess.Complete
         )
     except FileNotFoundError as exc:
         raise RuntimeError(
-            "conan not found on PATH. zang depends on Conan (https://conan.io) and "
-            "installs it automatically -- if it's still missing, your zang install "
+            f"could not run conan ({argv[0]!r}). zang depends on Conan (https://conan.io) "
+            "and installs it automatically -- if it's still missing, your zang install "
             "may be broken (e.g. installed without its dependencies); reinstall with "
-            "'uv tool install --force zang' or 'pip install --force-reinstall conan'."
+            "'uv tool install --force zang'."
         ) from exc
     except subprocess.CalledProcessError as exc:
         raise RuntimeError(

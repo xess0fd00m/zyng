@@ -16,14 +16,16 @@ The tool itself ships no compiled code.
 | `conan.py`    | Thin `conan ...` wrapper for `add-c`'s default (Conan) backend. `conan` is a hard `[project.dependencies]` entry, always installed alongside `zang`. Own subprocess choke point `_run(argv, cwd)`, resolving a package's include/lib dirs and linker library names from `conan install --format=json`'s graph output. |
 | `gitdep.py`   | `add-c --git` backend: clone a repo, build it with zig via generated CMake or Autotools compiler-wrapper scripts (or skip the build for `--build plain`). Own subprocess choke point `_run(argv, cwd)`. |
 | `stubgen.py`  | `add-c`'s automatic (and standalone `zang gen-stubs`) `.pxd` generation from vendored C headers, via the external `autopxd2` CLI. Own subprocess choke point `_run(argv)`. |
+| `toolexe.py`  | Resolves a hard dependency's console script (currently `conan`) as a sibling of `sys.executable` instead of trusting PATH -- see "Resolving hard-dependency executables" below. |
 | `templates/`  | Real Jinja2 templates for generated projects (the developer-facing contract).  |
 
 Dependency direction: `cli` -> {`scaffold`, `project`, `builder`, `conan`,
-`gitdep`, `stubgen`}; all `uv` shell-outs route through `uvtool._run`, all
-`conan` shell-outs through `conan._run`, all `git`/`cmake` shell-outs through
-`gitdep._run`, all `autopxd` shell-outs through `stubgen._run`. `builder`
-depends on `project`; `gitdep` depends on `builder` (to resolve the same
-shared-vs-vendored `ziglang` as everything else); nothing depends on `cli`.
+`gitdep`, `stubgen`}; `conan` -> `toolexe`; all `uv` shell-outs route through
+`uvtool._run`, all `conan` shell-outs through `conan._run`, all `git`/`cmake`
+shell-outs through `gitdep._run`, all `autopxd` shell-outs through
+`stubgen._run`. `builder` depends on `project`; `gitdep` depends on `builder`
+(to resolve the same shared-vs-vendored `ziglang` as everything else);
+nothing depends on `cli`.
 C/C++ dependencies (`zang add-c`) come from Conan by default (a bare positional
 NAME with no other source flag is shorthand for `--conan NAME`, resolved and
 installed via the `conan` CLI -- a hard dependency of `zang` itself, not an
@@ -171,6 +173,31 @@ differently:
   env's `sys.executable`, independent of shared-vs-vendored) before
   delegating every hook to `setuptools.build_meta` -- so `uv build` compiles
   through zig with no `zang`-specific command needed.
+
+## Resolving hard-dependency executables (`toolexe.py`)
+
+A hard `[project.dependencies]` entry that ships its own console script (e.g.
+`conan`) is installed into the *same* venv as `zang` -- but that venv's own
+`bin`/`Scripts` isn't necessarily on the user's PATH. Concretely: `uv tool
+install zang` creates an isolated venv for zang and publishes only zang's own
+entry point to `~/.local/bin`; `conan`'s console script lands as a sibling
+inside that isolated venv's `bin/` (e.g.
+`~/.local/share/uv/tools/zang/bin/conan`) and is invisible to a plain
+`subprocess.run(["conan", ...])`, which only sees the *caller's* PATH.
+Verified live: `zang add-c zlib/1.3.1` failed with "conan not found on PATH"
+immediately after a fresh `uv tool install zang --force`, even though
+`ls ~/.local/share/uv/tools/zang/bin/` showed `conan` sitting right there.
+
+`toolexe.resolve(name)` sidesteps PATH entirely: it resolves `name` as a
+sibling of `sys.executable` (every console script for the *currently running*
+interpreter's venv lives alongside its own `python`, whether that venv is a
+`uv tool install` isolate or a project's own `.venv` where PATH already
+happened to cover it), falling back to the bare name -- today's PATH-lookup
+behavior -- if no such sibling exists (e.g. running from an unpackaged source
+checkout). `conan.py` calls this once at import time (`CONAN =
+toolexe.resolve("conan")`); any future hard-dependency wrapper (e.g.
+`stubgen.py`'s `autopxd2`, tracked separately) should do the same rather than
+hand-rolling its own PATH assumption.
 
 ## C-dependency data-flow
 

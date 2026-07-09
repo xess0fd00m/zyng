@@ -27,10 +27,26 @@ signature zang has no way to predict -- a ``.pyi`` for the raw header would
 describe an API that doesn't exist at the Python layer. The existing
 hand-authored ``.pyi`` convention (see ARCHITECTURE.md) still applies to
 whatever wrapper module the user writes on top of the generated ``.pxd``.
+
+For any header that transitively touches a handful of system headers (e.g.
+``<stdarg.h>`` for ``va_list`` -- pulled in by ``<stdio.h>``, which zlib's own
+headers include for ``gzprintf``; not zlib-specific, most real-world C
+libraries hit at least one of these), autopxd2 auto-imports a small helper
+``.pxd`` from its own bundled ``autopxd.stubs`` package. That package is only
+importable from *zang's own* environment (autopxd2 is a hard dependency of
+zang itself, never propagated into a generated project's own venv -- same
+reasoning as ``conan`` never landing in a project's own deps) -- so the
+generated ``.pxd``, cimported as-is from the *project*, would fail to
+cythonize with e.g. ``'autopxd/stubs/stdarg.pxd' not found``.
+:func:`_vendor_autopxd_stubs` rewrites the generated ``.pxd`` to import a
+local copy instead, placed alongside the dependency's own headers (already on
+the project's Cython ``include_path``).
 """
 
 from __future__ import annotations
 
+import re
+import shutil
 import subprocess
 from pathlib import Path
 from typing import Optional, Sequence
@@ -38,6 +54,8 @@ from typing import Optional, Sequence
 from zang import toolexe
 
 AUTOPXD = toolexe.resolve("autopxd")
+
+_STUB_IMPORT_RE = re.compile(r"^from autopxd\.stubs\.(\w+) cimport", re.MULTILINE)
 
 
 def _run(argv: Sequence[str]) -> subprocess.CompletedProcess:
@@ -99,6 +117,40 @@ def default_header(include_dir: Path, name: str) -> Path:
     )
 
 
+def _autopxd_stubs_dir() -> Path:
+    """Locate autopxd2's own bundled ``autopxd/stubs/*.pxd`` helper files."""
+    import autopxd
+
+    return Path(autopxd.__file__).parent / "stubs"
+
+
+def _vendor_autopxd_stubs(pxd_text: str, include_dir: Path) -> str:
+    """Rewrite ``from autopxd.stubs.X cimport ...`` to a project-local copy.
+
+    Copies just the referenced stub ``.pxd`` file(s) into
+    ``include_dir/_autopxd_stubs/`` and rewrites the import to match. No
+    ``__init__`` file is needed: Cython's ``cimport`` resolves
+    ``package.module`` as a plain ``include_path``-relative directory lookup
+    (the same mechanism that resolves ``from libc.stdio cimport FILE``
+    against Cython's own bundled ``Cython/Includes/libc/stdio.pxd``, with no
+    importable Python ``libc`` package involved), not a Python import -- so a
+    directory alongside the dependency's own headers is enough.
+    """
+    modules = sorted(set(_STUB_IMPORT_RE.findall(pxd_text)))
+    if not modules:
+        return pxd_text
+
+    stubs_src = _autopxd_stubs_dir()
+    stubs_dest = include_dir / "_autopxd_stubs"
+    stubs_dest.mkdir(exist_ok=True)
+    for module in modules:
+        src = stubs_src / f"{module}.pxd"
+        if src.is_file():
+            shutil.copyfile(src, stubs_dest / f"{module}.pxd")
+
+    return _STUB_IMPORT_RE.sub(r"from _autopxd_stubs.\1 cimport", pxd_text)
+
+
 def generate(include_dir: Path, name: str, header: Optional[Path] = None) -> Path:
     """Generate ``<name>.pxd`` in ``include_dir`` from a header.
 
@@ -122,4 +174,10 @@ def generate(include_dir: Path, name: str, header: Optional[Path] = None) -> Pat
     header_path = header if header is not None else default_header(include_dir, name)
     output = include_dir / f"{name}.pxd"
     _run([AUTOPXD, "-I", str(include_dir), str(header_path), str(output)])
+
+    pxd_text = output.read_text()
+    vendored = _vendor_autopxd_stubs(pxd_text, include_dir)
+    if vendored != pxd_text:
+        output.write_text(vendored)
+
     return output

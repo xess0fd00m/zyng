@@ -428,6 +428,21 @@ assumed:
   `.pxd` lives inside `include/<name>/`, `zang remove-c`'s existing
   `rmtree(include/<name>)` already cleans it up; tracking it separately would
   be redundant.
+- **autopxd2's own `autopxd.stubs.*` imports needed vendoring in.** For any
+  header that transitively touches a handful of system headers (e.g.
+  `<stdarg.h>` for `va_list` -- zlib's own headers pull this in via
+  `<stdio.h>`'s `gz*printf`; not zlib-specific, most real-world C libraries
+  hit at least one of these), autopxd2 auto-imports a small helper `.pxd`
+  from its own bundled `autopxd.stubs` package. That package is only
+  importable from *zang's own* environment, never a generated project's --
+  cimporting the generated `.pxd` as-is from the project it was generated
+  into failed with `'autopxd/stubs/stdarg.pxd' not found` (confirmed against
+  a real `zang add-c zlib/1.3.1` + `cimport zlib`). `stubgen.generate()` now
+  rewrites `from autopxd.stubs.X cimport ...` to `from _autopxd_stubs.X
+  cimport ...` and copies just the referenced stub file(s) into
+  `include/<name>/_autopxd_stubs/` -- already on the project's Cython
+  `include_path`, so no `setup.py.j2` change was needed this time, unlike the
+  output-location fix above.
 
 `autopxd2` prefers a libclang backend for accurate types; without `libclang`
 installed it falls back to a legacy `pycparser` backend, whose warning

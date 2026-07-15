@@ -58,12 +58,24 @@ def _graph_json(name: str, ref: str, include: str, lib: str, libs: List[str]) ->
 
 @pytest.fixture
 def fake_conan_run(monkeypatch):
-    """Patch subprocess.run inside zyng.conan; returns a list of recorded argv."""
+    """Patch subprocess.run inside zyng.conan; returns a list of recorded argv.
+
+    Answers ``conan profile list``/``conan profile detect`` (the preflight
+    ``install()`` now runs via ``_ensure_default_profile()``) out of
+    ``state["profiles"]``, defaulted to an existing "default" profile so
+    that -- unless a test opts in via ``state["profiles"] = []`` -- the
+    install-argv assertions below don't have to care about the preflight.
+    """
     calls: List[List[str]] = []
-    state = {"stdout": "", "returncode": 0}
+    state = {"stdout": "", "returncode": 0, "profiles": ["default"]}
 
     def fake_run(argv, cwd=None, check=True, stdout=None, text=None):
         calls.append([str(a) for a in argv])
+        if argv[1:3] == ["profile", "list"]:
+            return subprocess.CompletedProcess(argv, 0, stdout=json.dumps(state["profiles"]))
+        if argv[1:3] == ["profile", "detect"]:
+            state["profiles"] = ["default"]
+            return subprocess.CompletedProcess(argv, 0, stdout="")
         if state["returncode"] != 0 and check:
             raise subprocess.CalledProcessError(state["returncode"], argv)
         return subprocess.CompletedProcess(argv, state["returncode"], stdout=state["stdout"])
@@ -78,8 +90,8 @@ def test_install_builds_expected_argv(fake_conan_run, tmp_path: Path) -> None:
 
     conan.install("zlib/1.3.1", [], tmp_path / "deploy")
 
-    assert len(calls) == 1
-    argv = calls[0]
+    assert len(calls) == 2
+    argv = calls[-1]
     assert argv[:2] == ["conan", "install"]
     assert "--requires=zlib/1.3.1" in argv
     assert f"-of={tmp_path / 'deploy'}" in argv
@@ -94,7 +106,7 @@ def test_install_passes_options_scoped_to_package_name(fake_conan_run, tmp_path:
 
     conan.install("fmt/10.2.1", ["shared=False"], tmp_path / "deploy")
 
-    argv = calls[0]
+    argv = calls[-1]
     assert "-o" in argv
     assert argv[argv.index("-o") + 1] == "fmt/*:shared=False"
 
@@ -204,6 +216,31 @@ def test_install_raises_on_conan_failure(fake_conan_run, tmp_path: Path) -> None
 
     with pytest.raises(RuntimeError, match="failed"):
         conan.install("bogus/9.9.9", [], tmp_path / "deploy")
+
+
+def test_install_detects_default_profile_on_fresh_conan_home(
+    fake_conan_run, tmp_path: Path
+) -> None:
+    calls, state = fake_conan_run
+    state["profiles"] = []  # fresh CONAN_HOME: no profiles exist yet
+    state["stdout"] = _graph_json("zlib", "zlib/1.3.1", "/x/include", "/x/lib", ["z"])
+
+    conan.install("zlib/1.3.1", [], tmp_path / "deploy")
+
+    assert [c[1] for c in calls] == ["profile", "profile", "install"]
+    assert calls[1][2] == "detect"
+
+
+def test_install_skips_profile_detect_when_default_already_exists(
+    fake_conan_run, tmp_path: Path
+) -> None:
+    calls, state = fake_conan_run
+    state["profiles"] = ["default"]
+    state["stdout"] = _graph_json("zlib", "zlib/1.3.1", "/x/include", "/x/lib", ["z"])
+
+    conan.install("zlib/1.3.1", [], tmp_path / "deploy")
+
+    assert [c[1] for c in calls] == ["profile", "install"]
 
 
 def test_run_raises_clear_error_when_conan_missing(monkeypatch, tmp_path: Path) -> None:

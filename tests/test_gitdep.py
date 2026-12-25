@@ -8,6 +8,7 @@ for ``plain``, an ``install_dir`` with the same for ``cmake``).
 
 from __future__ import annotations
 
+import os
 import shlex
 import subprocess
 import sys
@@ -172,6 +173,7 @@ def test_fetch_and_build_cmake_invokes_configure_build_install(
     assert result.lib == tmp_path / "install" / "lib"
 
 
+@pytest.mark.skipif(os.name == "nt", reason="inspects POSIX shell wrappers")
 def test_fetch_and_build_cmake_wrapper_scripts_use_vendored_uv_run(
     monkeypatch, tmp_path: Path
 ) -> None:
@@ -692,7 +694,7 @@ def test_zig_path_asks_the_projects_python(monkeypatch, tmp_path: Path, vendor_z
 
     monkeypatch.setattr(gitdep.subprocess, "run", fake_run)
 
-    assert _REAL_ZIG_PATH(_project(tmp_path, vendor_zig=vendor_zig)) == "/site/ziglang/zig"
+    assert _REAL_ZIG_PATH(_project(tmp_path, vendor_zig=vendor_zig)) == str(Path("/site/ziglang/zig"))
     assert calls[0][:2] == (["uv", "run"] if vendor_zig else ["python", "-c"])
 
 

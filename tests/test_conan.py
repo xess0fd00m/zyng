@@ -9,6 +9,7 @@ real ``conan`` process.
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 from pathlib import Path
 from typing import List, Optional
@@ -301,6 +302,7 @@ def test_install_vendors_transitive_dependencies_but_not_build_tools(
     assert package.libraries == ["png", "z", "m"]  # system libraries last
 
 
+@pytest.mark.skipif(os.name == "nt", reason="the zig profile is Linux-only")
 @pytest.mark.parametrize("cmake", [None, "/usr/bin/cmake"])
 def test_linux_builds_with_zig_and_libcxx(
     fake_conan_run, tmp_path: Path, monkeypatch, cmake: Optional[str]

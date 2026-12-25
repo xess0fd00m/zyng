@@ -32,8 +32,10 @@ jobs:
       - name: Unit tests
         run: uv run pytest -q
       - name: Install zyng
+        if: ${{ !cancelled() }}
         run: uv tool install .
       - name: Create, test and build a project
+        if: ${{ !cancelled() }}
         working-directory: ${{ runner.temp }}
         run: |
           zyng init demo --python ${{ matrix.python }} --no-git

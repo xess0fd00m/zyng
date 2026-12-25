@@ -6,11 +6,11 @@ import os
 import runpy
 import sys
 import sysconfig
-import tomllib
 import types
 from pathlib import Path
 
 import pytest
+import tomlkit
 
 from zyng import scaffold
 
@@ -44,7 +44,7 @@ def test_render_project_file_set(tmp_path: Path) -> None:
 
 def test_pyproject_parses_and_has_tool_zyng(tmp_path: Path) -> None:
     scaffold.render_project(tmp_path, name="demo", python="3.11")
-    data = tomllib.loads((tmp_path / "pyproject.toml").read_text())
+    data = tomlkit.parse((tmp_path / "pyproject.toml").read_text())
 
     bs = data["build-system"]
     assert bs["build-backend"] == "setuptools.build_meta"
@@ -218,7 +218,7 @@ def test_stub_matches_pyx_api(tmp_path: Path) -> None:
 
 def test_build_requires_tomli_backport_marker(tmp_path: Path) -> None:
     scaffold.render_project(tmp_path, name="demo", python="3.10")
-    data = tomllib.loads((tmp_path / "pyproject.toml").read_text())
+    data = tomlkit.parse((tmp_path / "pyproject.toml").read_text())
     requires = data["build-system"]["requires"]
     assert any("tomli" in r and "python_version" in r for r in requires), requires
 
@@ -233,7 +233,7 @@ def test_generated_setup_py_has_tomli_fallback(tmp_path: Path) -> None:
 def test_package_dir_named_after_slug(tmp_path: Path) -> None:
     scaffold.render_project(tmp_path, name="My Cool-Lib", python="3.10")
     assert (tmp_path / "src/my_cool_lib/_core.pyx").is_file()
-    data = tomllib.loads((tmp_path / "pyproject.toml").read_text())
+    data = tomlkit.parse((tmp_path / "pyproject.toml").read_text())
     assert data["tool"]["zyng"]["package"] == "my_cool_lib"
     assert data["project"]["name"] == "My Cool-Lib"
 

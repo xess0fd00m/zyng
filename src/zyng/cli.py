@@ -158,7 +158,7 @@ def _create_project(
             raise typer.Exit(1)
     else:
         taken = [
-            str(path.relative_to(root))
+            path.relative_to(root).as_posix()
             for _, path in scaffold.output_paths(root, project_name)
             if path.exists() or path.is_symlink()
         ]
@@ -339,7 +339,7 @@ def _distributions(project: Project) -> List[Path]:
     changed = next((p for p in _build_inputs(project) if p.stat().st_mtime > built), None)
     if changed is not None:
         raise RuntimeError(
-            f"{changed.relative_to(project.root)} changed after dist/ was built; "
+            f"{changed.relative_to(project.root).as_posix()} changed after dist/ was built; "
             "run 'zyng build' again."
         )
     return found
@@ -774,8 +774,8 @@ def add_c(
 
     dep = CDependency(
         name=name,
-        include=str(dest_include.relative_to(project.root)),
-        lib=str(dest_lib.relative_to(project.root)) if has_lib else None,
+        include=dest_include.relative_to(project.root).as_posix(),
+        lib=dest_lib.relative_to(project.root).as_posix() if has_lib else None,
         libraries=libraries,
         source=source,
     )
@@ -802,7 +802,7 @@ def add_c(
     # that shouldn't undo the successful add-c; a warning, not an Exit(1).
     try:
         stub = stubgen.generate(dest_include, name)
-        console.print(f"  generated [cyan]{stub.relative_to(project.root)}[/] ('cimport {name}' from a .pyx)")
+        console.print(f"  generated [cyan]{stub.relative_to(project.root).as_posix()}[/] ('cimport {name}' from a .pyx)")
     except RuntimeError as exc:
         err_console.print(
             f"[yellow]warning:[/] could not generate stubs for '{name}': {escape(str(exc))}. "
@@ -839,7 +839,7 @@ def gen_stubs(
         err_console.print(f"[bold red]Error generating stubs:[/] {escape(str(exc))}")
         raise typer.Exit(1)
 
-    console.print(f"[bold green]Generated[/] {output.relative_to(project.root)}")
+    console.print(f"[bold green]Generated[/] {output.relative_to(project.root).as_posix()}")
 
 
 @app.command("remove-c")
@@ -991,7 +991,7 @@ def info() -> None:
     cfg.add_row("modules", ", ".join(project.modules) or "(none)")
     cfg.add_row(
         "sources",
-        ", ".join(str(p.relative_to(project.root)) for p in project.module_sources()),
+        ", ".join(p.relative_to(project.root).as_posix() for p in project.module_sources()),
     )
     console.print(cfg)
 

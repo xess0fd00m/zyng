@@ -9,6 +9,7 @@ from zyng import toolexe
 
 
 def test_resolve_finds_sibling_of_current_interpreter(monkeypatch, tmp_path: Path) -> None:
+    monkeypatch.setattr(sys, "platform", "linux")
     fake_python = tmp_path / "bin" / "python"
     fake_python.parent.mkdir(parents=True)
     fake_python.touch()

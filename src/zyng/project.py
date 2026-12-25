@@ -250,7 +250,7 @@ class Project:
         if target is None:
             if sys.platform != "linux":
                 return None
-            libc = "musl" if "musl" in sysconfig.get_config_var("EXT_SUFFIX") else "gnu"
+            libc = "musl" if "musl" in (sysconfig.get_config_var("EXT_SUFFIX") or "") else "gnu"
             target = f"{platform.machine()}-linux-{libc}"
         return f"{target}.{self.glibc}" if target.endswith("-linux-gnu") else target
 

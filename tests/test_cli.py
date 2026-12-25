@@ -6,14 +6,16 @@ monkeypatch to record argv/cwd/env instead of spawning real processes.
 
 from __future__ import annotations
 
+import os
 import subprocess
 from pathlib import Path
 from typing import List
 
 import pytest
+import tomlkit
 from typer.testing import CliRunner
 
-from zyng import conan, gitdep, scaffold, stubgen, uvtool
+from zyng import builder, conan, gitdep, scaffold, stubgen, uvtool
 from zyng.cli import _name_from_conan_ref, _name_from_git_url, _name_from_include_dir, app
 from zyng.conan import ConanPackage
 from zyng.gitdep import GitDependency
@@ -22,8 +24,10 @@ from zyng.project import Project
 runner = CliRunner()
 
 ALL_COMMANDS = [
-    "new",
+    "init",
+    "develop",
     "build",
+    "publish",
     "add",
     "remove",
     "add-c",
@@ -145,13 +149,23 @@ def _has_stderr(result) -> bool:
 # --- wrapper argv assembly (no real processes) ------------------------------
 
 
-def test_add_builds_uv_add_argv(tmp_path, monkeypatch, recorder) -> None:
+SYNC = ["uv", "sync", "--no-install-project", "--inexact"]
+COMPILE = ["uv", "run", "--no-sync", "python", "setup.py", "build_ext", "--inplace"]
+
+
+def _argvs(calls) -> list:
+    return [c["argv"] for c in calls]
+
+
+def test_add_records_then_syncs_without_building_the_project(
+    tmp_path, monkeypatch, recorder
+) -> None:
     _make_project(tmp_path)
     monkeypatch.chdir(tmp_path)
     result = runner.invoke(app, ["add", "rich"])
     assert result.exit_code == 0, result.output
-    assert recorder[-1]["argv"] == ["uv", "add", "rich"]
-    assert recorder[-1]["cwd"] == str(tmp_path.resolve())
+    assert _argvs(recorder) == [["uv", "add", "--no-sync", "rich"], SYNC]
+    assert recorder[0]["cwd"] == str(tmp_path.resolve())
 
 
 def test_add_dev_appends_flag(tmp_path, monkeypatch, recorder) -> None:
@@ -159,7 +173,7 @@ def test_add_dev_appends_flag(tmp_path, monkeypatch, recorder) -> None:
     monkeypatch.chdir(tmp_path)
     result = runner.invoke(app, ["add", "--dev", "pytest", "ruff"])
     assert result.exit_code == 0, result.output
-    assert recorder[-1]["argv"] == ["uv", "add", "--dev", "pytest", "ruff"]
+    assert recorder[0]["argv"] == ["uv", "add", "--no-sync", "--dev", "pytest", "ruff"]
 
 
 def test_add_passes_git_url_straight_through(tmp_path, monkeypatch, recorder) -> None:
@@ -169,101 +183,352 @@ def test_add_passes_git_url_straight_through(tmp_path, monkeypatch, recorder) ->
     monkeypatch.chdir(tmp_path)
     result = runner.invoke(app, ["add", "https://github.com/madler/zlib"])
     assert result.exit_code == 0, result.output
-    assert recorder[-1]["argv"] == ["uv", "add", "https://github.com/madler/zlib"]
+    assert recorder[0]["argv"] == ["uv", "add", "--no-sync", "https://github.com/madler/zlib"]
 
 
-def test_remove_builds_uv_remove_argv(tmp_path, monkeypatch, recorder) -> None:
+def _build_requires(root: Path) -> list:
+    doc = tomlkit.parse((root / "pyproject.toml").read_text(encoding="utf-8"))
+    return [str(r) for r in doc["build-system"]["requires"]]
+
+
+def test_add_numpy_makes_it_a_build_requirement_before_syncing(
+    tmp_path, monkeypatch, recorder
+) -> None:
+    _make_project(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    before = _build_requires(tmp_path)
+
+    assert runner.invoke(app, ["add", "numpy"]).exit_code == 0
+    assert _build_requires(tmp_path) == [*before, "numpy"]
+    # a second add replaces the entry instead of repeating it
+    assert runner.invoke(app, ["add", "NumPy>=2"]).exit_code == 0
+    assert _build_requires(tmp_path) == [*before, "numpy>=2"]
+
+    assert runner.invoke(app, ["remove", "numpy"]).exit_code == 0
+    assert _build_requires(tmp_path) == before
+
+
+def test_add_other_package_leaves_build_requirements_alone(tmp_path, monkeypatch, recorder) -> None:
+    _make_project(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    before = _build_requires(tmp_path)
+    assert runner.invoke(app, ["add", "numpydoc"]).exit_code == 0
+    assert _build_requires(tmp_path) == before
+
+
+def test_remove_dev_numpy_keeps_it_for_a_runtime_dependency(
+    tmp_path, monkeypatch, recorder
+) -> None:
+    _make_project(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    pyproject = tmp_path / "pyproject.toml"
+    doc = tomlkit.parse(pyproject.read_text(encoding="utf-8"))
+    doc["project"]["dependencies"].append("numpy>=2")
+    doc["build-system"]["requires"].append("numpy>=2")
+    pyproject.write_text(tomlkit.dumps(doc), encoding="utf-8")
+
+    assert runner.invoke(app, ["remove", "--dev", "numpy"]).exit_code == 0
+    assert "numpy>=2" in _build_requires(tmp_path)
+
+
+def test_remove_builds_uv_remove_argv_and_uninstalls(tmp_path, monkeypatch, recorder) -> None:
     _make_project(tmp_path)
     monkeypatch.chdir(tmp_path)
     result = runner.invoke(app, ["remove", "rich"])
     assert result.exit_code == 0, result.output
-    assert recorder[-1]["argv"] == ["uv", "remove", "rich"]
-
-
-def test_run_builds_uv_run_argv(tmp_path, monkeypatch, recorder) -> None:
-    _make_project(tmp_path)
-    monkeypatch.chdir(tmp_path)
-    result = runner.invoke(app, ["run", "python", "-c", "print(1)"])
-    assert result.exit_code == 0, result.output
-    assert recorder[-1]["argv"] == ["uv", "run", "python", "-c", "print(1)"]
-
-
-def test_test_forwards_positional_args(tmp_path, monkeypatch, recorder) -> None:
-    _make_project(tmp_path)
-    monkeypatch.chdir(tmp_path)
-    result = runner.invoke(app, ["test", "tests/foo.py"])
-    assert result.exit_code == 0, result.output
-    assert recorder[-1]["argv"] == ["uv", "run", "pytest", "tests/foo.py"]
-
-
-def test_test_forwards_option_args(tmp_path, monkeypatch, recorder) -> None:
-    _make_project(tmp_path)
-    monkeypatch.chdir(tmp_path)
-    result = runner.invoke(app, ["test", "-k", "nothing"])
-    assert result.exit_code == 0, result.output
-    assert recorder[-1]["argv"] == ["uv", "run", "pytest", "-k", "nothing"]
-
-
-def test_test_forwards_mixed_args(tmp_path, monkeypatch, recorder) -> None:
-    _make_project(tmp_path)
-    monkeypatch.chdir(tmp_path)
-    result = runner.invoke(app, ["test", "tests/foo.py", "-k", "somefilter", "-q"])
-    assert result.exit_code == 0, result.output
-    assert recorder[-1]["argv"] == [
-        "uv",
-        "run",
-        "pytest",
-        "tests/foo.py",
-        "-k",
-        "somefilter",
-        "-q",
+    assert _argvs(recorder) == [
+        ["uv", "remove", "--no-sync", "rich"],
+        ["uv", "sync", "--no-install-project"],  # exact, so the package goes
     ]
 
 
-def test_build_builds_setup_argv_with_zig_env(tmp_path, monkeypatch, recorder) -> None:
+# --- develop / run / test ----------------------------------------------------
+
+
+def test_develop_syncs_then_compiles_in_place(tmp_path, monkeypatch, recorder) -> None:
+    _make_project(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    result = runner.invoke(app, ["develop"])
+    assert result.exit_code == 0, result.output
+    assert _argvs(recorder) == [SYNC, COMPILE]
+    assert "CFLAGS" not in recorder[-1]["env"]
+
+
+def test_develop_release_sets_o3_and_forces_a_recompile(tmp_path, monkeypatch, recorder) -> None:
+    _make_project(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("CFLAGS", "-DMINE")
+    result = runner.invoke(app, ["develop", "--release"])
+    assert result.exit_code == 0, result.output
+    assert recorder[-1]["argv"] == [*COMPILE, "--force"]
+    assert recorder[-1]["env"]["CFLAGS"] == "-O3 -DMINE"
+
+
+def test_run_compiles_first_and_puts_src_on_the_path(tmp_path, monkeypatch, recorder) -> None:
+    _make_project(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("PYTHONPATH", "already")
+    result = runner.invoke(app, ["run", "python", "-c", "print(1)"])
+    assert result.exit_code == 0, result.output
+    assert _argvs(recorder)[:2] == [SYNC, COMPILE]
+    assert recorder[-1]["argv"] == ["uv", "run", "--no-sync", "python", "-c", "print(1)"]
+    src = str(tmp_path.resolve() / "src")
+    assert recorder[-1]["env"]["PYTHONPATH"] == os.pathsep.join([src, "already"])
+
+
+def test_run_no_build_and_leaves_the_commands_options_alone(
+    tmp_path, monkeypatch, recorder
+) -> None:
+    _make_project(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    result = runner.invoke(app, ["run", "--no-build", "tool", "--help", "--no-build"])
+    assert result.exit_code == 0, result.output
+    assert _argvs(recorder) == [["uv", "run", "--no-sync", "tool", "--help", "--no-build"]]
+
+
+@pytest.mark.parametrize("command", [["run", "--no-build", "false"], ["test"]])
+def test_run_and_test_propagate_the_exit_code(tmp_path, monkeypatch, command) -> None:
+    _make_project(tmp_path)
+    monkeypatch.chdir(tmp_path)
+
+    def fake_run(argv, cwd=None, env=None, check=True, capture=False):
+        if argv[-1] in ("false", "pytest"):
+            raise subprocess.CalledProcessError(7, argv)
+        return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(uvtool, "_run", fake_run)
+    assert runner.invoke(app, command).exit_code == 7
+
+
+@pytest.mark.parametrize(
+    "args",
+    [["tests/foo.py"], ["-k", "nothing"], ["tests/foo.py", "-k", "somefilter", "-q"]],
+)
+def test_test_compiles_then_forwards_args(tmp_path, monkeypatch, recorder, args) -> None:
+    _make_project(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    result = runner.invoke(app, ["test", *args])
+    assert result.exit_code == 0, result.output
+    assert _argvs(recorder) == [SYNC, COMPILE, ["uv", "run", "--no-sync", "pytest", *args]]
+
+
+# --- build -------------------------------------------------------------------
+
+
+@pytest.fixture
+def fake_build_wheel(monkeypatch):
+    calls: List[dict] = []
+
+    def fake(project, **kwargs):
+        calls.append(kwargs)
+        wheel = project.root / "dist" / "demo-0.1.0-py3-none-any.whl"
+        wheel.parent.mkdir(exist_ok=True)
+        wheel.write_bytes(b"x" * 2048)
+        return [wheel]
+
+    monkeypatch.setattr(builder, "build_wheel", fake)
+    return calls
+
+
+def test_build_is_optimised_and_lists_files_with_sizes(
+    tmp_path, monkeypatch, fake_build_wheel
+) -> None:
     _make_project(tmp_path)
     monkeypatch.chdir(tmp_path)
     result = runner.invoke(app, ["build"])
     assert result.exit_code == 0, result.output
-    last = recorder[-1]
-    assert last["argv"] == ["uv", "run", "--no-sync", "python", "setup.py", "build_ext", "--inplace"]
-    env = last["env"]
-    assert env is not None
-    assert env["CC"] == "python -m ziglang cc"
-    assert env["LDSHARED"] == "python -m ziglang cc -shared"
-    assert env["CFLAGS"] == "-O2"
+    assert fake_build_wheel == [
+        {"release": True, "target": None, "pythons": [], "sdist": True}
+    ]
+    assert "dist/demo-0.1.0-py3-none-any.whl (2.0 KiB)" in result.output
+    assert "not imported or tested" not in result.output
 
 
-def test_build_release_sets_o3(tmp_path, monkeypatch, recorder) -> None:
+def test_build_options_reach_the_builder(tmp_path, monkeypatch, fake_build_wheel) -> None:
     _make_project(tmp_path)
     monkeypatch.chdir(tmp_path)
-    result = runner.invoke(app, ["build", "--release"])
+    result = runner.invoke(
+        app,
+        ["build", "--target", "aarch64-linux-gnu", "--python", "3.11", "--python", "3.12",
+         "--no-sdist", "--debug"],
+    )
     assert result.exit_code == 0, result.output
-    assert recorder[-1]["env"]["CFLAGS"] == "-O3"
+    assert fake_build_wheel == [
+        {
+            "release": False,
+            "target": "aarch64-linux-gnu",
+            "pythons": ["3.11", "3.12"],
+            "sdist": False,
+        }
+    ]
+    assert "not imported or tested" in result.output
 
 
-def test_build_target_appends_target(tmp_path, monkeypatch, recorder) -> None:
+def test_build_rejects_a_windows_target(tmp_path, monkeypatch, recorder) -> None:
     _make_project(tmp_path)
     monkeypatch.chdir(tmp_path)
-    result = runner.invoke(app, ["build", "--target", "aarch64-linux-gnu"])
+    result = runner.invoke(app, ["build", "--target", "x86_64-windows-gnu"])
+    assert result.exit_code == 1
+    assert recorder == []
+
+
+# --- publish -----------------------------------------------------------------
+
+
+def _dist(root: Path, *names: str) -> None:
+    (root / "dist").mkdir(exist_ok=True)
+    for name in names:
+        (root / "dist" / name).write_bytes(b"x")
+
+
+WHEEL = "demo-0.1.0-cp311-cp311-manylinux_2_28_x86_64.whl"
+SDIST = "demo-0.1.0.tar.gz"
+
+
+def _published(calls) -> list:
+    return [c["argv"] for c in calls if c["argv"][:2] == ["uv", "publish"]]
+
+
+def test_publish_takes_only_this_projects_current_version(
+    tmp_path, monkeypatch, recorder
+) -> None:
+    _make_project(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    _dist(
+        tmp_path,
+        WHEEL,
+        SDIST,
+        "demo-0.0.9.tar.gz",
+        "demo-0.1.0.post1.tar.gz",
+        "other-0.1.0.tar.gz",
+        "notes.txt",
+    )
+    result = runner.invoke(app, ["publish", "--yes"])
     assert result.exit_code == 0, result.output
-    env = recorder[-1]["env"]
-    assert env["CC"].endswith("-target aarch64-linux-gnu")
-    assert env["LDSHARED"].endswith("-target aarch64-linux-gnu")
+    dist = tmp_path.resolve() / "dist"
+    assert _published(recorder) == [["uv", "publish", str(dist / WHEEL), str(dist / SDIST)]]
+    assert "PyPI" in result.output
+
+
+@pytest.mark.parametrize("stale", [(), ("demo-0.0.9.tar.gz",)])
+def test_publish_without_files_says_to_build(tmp_path, monkeypatch, recorder, stale) -> None:
+    _make_project(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    _dist(tmp_path, *stale)
+    result = runner.invoke(app, ["publish", "--yes"])
+    assert result.exit_code == 1
+    assert "zyng build" in result.output
+    assert recorder == []
+
+
+def test_publish_refuses_bare_linux_wheels(tmp_path, monkeypatch, recorder) -> None:
+    _make_project(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    _dist(tmp_path, "demo-0.1.0-cp311-cp311-linux_x86_64.whl")
+    result = runner.invoke(app, ["publish", "--yes"])
+    assert result.exit_code == 1
+    assert "linux_*" in result.output
+    assert recorder == []
+
+
+@pytest.mark.parametrize("answer, uploads", [("n\n", 0), ("\n", 0), ("y\n", 1)])
+def test_publish_asks_before_uploading(tmp_path, monkeypatch, recorder, answer, uploads) -> None:
+    _make_project(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    _dist(tmp_path, SDIST)
+    result = runner.invoke(app, ["publish"], input=answer)
+    assert result.exit_code == (0 if uploads else 1), result.output
+    assert len(_published(recorder)) == uploads
+
+
+def test_publish_dry_run_and_url_without_credentials_in_output(
+    tmp_path, monkeypatch, recorder
+) -> None:
+    _make_project(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    _dist(tmp_path, SDIST)
+    url = "https://user:s3cret@example.invalid/legacy/"
+    result = runner.invoke(app, ["publish", "--dry-run", "--publish-url", url])
+    assert result.exit_code == 0, result.output
+    assert _published(recorder)[0][2:5] == ["--publish-url", url, "--dry-run"]
+    assert "https://example.invalid/legacy/" in result.output
+    assert "s3cret" not in result.output
+
+
+def test_publish_shows_the_url_configured_for_uv(tmp_path, monkeypatch, recorder) -> None:
+    _make_project(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("UV_PUBLISH_URL", raising=False)
+    _dist(tmp_path, SDIST)
+    pyproject = tmp_path / "pyproject.toml"
+    doc = tomlkit.parse(pyproject.read_text(encoding="utf-8"))
+    doc["tool"]["uv"]["publish-url"] = "https://example.invalid/upload/"
+    pyproject.write_text(tomlkit.dumps(doc), encoding="utf-8")
+    result = runner.invoke(app, ["publish", "--dry-run"])
+    assert result.exit_code == 0, result.output
+    assert "https://example.invalid/upload/" in result.output
+    assert "PyPI (" not in result.output
+
+
+def test_publish_index_and_failure_exit_code(tmp_path, monkeypatch) -> None:
+    _make_project(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    _dist(tmp_path, SDIST)
+    seen = []
+
+    def fake_run(argv, cwd=None, env=None, check=True, capture=False):
+        seen.append([str(a) for a in argv])
+        raise subprocess.CalledProcessError(2, argv)
+
+    monkeypatch.setattr(uvtool, "_run", fake_run)
+    result = runner.invoke(app, ["publish", "--yes", "--index", "testpypi"])
+    assert result.exit_code == 2
+    assert seen[0][:4] == ["uv", "publish", "--index", "testpypi"]
+    assert "index 'testpypi'" in result.output
+
+
+# --- clean -------------------------------------------------------------------
 
 
 def test_clean_removes_artifacts(tmp_path, monkeypatch) -> None:
     _make_project(tmp_path)
     monkeypatch.chdir(tmp_path)
-    (tmp_path / "build").mkdir()
-    (tmp_path / "src/demo/_core.c").write_text("/* generated */\n")
-    so = tmp_path / "src/demo/_core.cpython-314-x86_64-linux-gnu.so"
-    so.write_bytes(b"\x7fELF")
+    generated = "/* Generated by Cython 3.1.0 */\n"
+    paths = [
+        "build/cython/x.c",
+        "dist/demo-0.1.0.tar.gz",
+        "demo.egg-info/PKG-INFO",
+        "src/demo.egg-info/PKG-INFO",
+        "src/demo/_core.c",
+        "src/demo/sub/_extra.cpp",
+        "src/demo/_core.cpython-314-x86_64-linux-gnu.so",
+    ]
+    for rel in paths:
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_text(generated)
     result = runner.invoke(app, ["clean"])
     assert result.exit_code == 0, result.output
+    assert [rel for rel in paths if (tmp_path / rel).exists()] == []
     assert not (tmp_path / "build").exists()
-    assert not (tmp_path / "src/demo/_core.c").exists()
-    assert not so.exists()
+    assert not (tmp_path / "dist").exists()
+
+
+def test_clean_keeps_hand_written_c_and_never_follows_links(tmp_path, monkeypatch) -> None:
+    root = tmp_path / "project"
+    _make_project(root)
+    monkeypatch.chdir(root)
+    (root / "src/demo/helper.c").write_text("/* mine */\nint x;\n")
+    (root / "src/demo/helper.cpp").write_text("")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "keep.txt").write_text("keep")
+    (root / "dist").symlink_to(outside, target_is_directory=True)
+    result = runner.invoke(app, ["clean"])
+    assert result.exit_code == 0, result.output
+    assert (root / "src/demo/helper.c").exists()
+    assert (root / "src/demo/helper.cpp").exists()
+    assert not (root / "dist").exists()
+    assert (outside / "keep.txt").exists()
 
 
 def test_clean_never_touches_include_or_lib(tmp_path, monkeypatch) -> None:
@@ -279,64 +544,100 @@ def test_clean_never_touches_include_or_lib(tmp_path, monkeypatch) -> None:
     assert (tmp_path / "lib" / "zlib" / "libz.a").exists()
 
 
-def test_new_passes_zig_env_to_uv_sync(tmp_path, monkeypatch, recorder) -> None:
-    monkeypatch.chdir(tmp_path)
-    result = runner.invoke(app, ["new", "demo", "--no-git"])
-    assert result.exit_code == 0, result.output
-    sync_calls = [c for c in recorder if c["argv"][:2] == ["uv", "sync"]]
-    assert sync_calls, "expected a `uv sync` call"
-    assert "--no-install-project" in sync_calls[-1]["argv"]
-    env = sync_calls[-1]["env"]
-    assert env is not None and env["CC"].endswith(" -m ziglang cc"), env
+# --- init / new --------------------------------------------------------------
 
 
-def test_new_builds_extension_separately_for_visible_progress(
-    tmp_path, monkeypatch, recorder
+@pytest.mark.parametrize("command", ["init", "new"])
+def test_init_syncs_and_compiles_with_the_shared_zig(
+    tmp_path, monkeypatch, recorder, command
 ) -> None:
-    # uv sync installs the project's own build in a hidden, captured step
-    # (only surfaced on failure) -- zyng new instead syncs deps with
-    # --no-install-project (visible download progress) and then builds the
-    # extension itself via a plain `uv run` subprocess, which streams zig's
-    # actual compile commands live.
     monkeypatch.chdir(tmp_path)
-    result = runner.invoke(app, ["new", "demo", "--no-git"])
+    result = runner.invoke(app, [command, "demo", "--no-git"])
     assert result.exit_code == 0, result.output
-    build_calls = [
-        c
-        for c in recorder
-        if c["argv"] == ["uv", "run", "--no-sync", "python", "setup.py", "build_ext", "--inplace"]
-    ]
-    assert build_calls, "expected zyng to build the extension itself, not via uv sync"
-    env = build_calls[-1]["env"]
-    assert env is not None and env["CC"].endswith(" -m ziglang cc"), env
-
-
-def test_new_default_uses_shared_zig_not_vendored(tmp_path, monkeypatch, recorder) -> None:
-    """By default, `zyng new` shares one zig install instead of vendoring it."""
-    monkeypatch.chdir(tmp_path)
-    result = runner.invoke(app, ["new", "demo", "--no-git"])
-    assert result.exit_code == 0, result.output
-
+    assert any(a[:2] == ["uv", "venv"] for a in _argvs(recorder))
+    assert any(a[:3] == ["uv", "tool", "install"] for a in _argvs(recorder))
+    assert _argvs(recorder)[-2:] == [SYNC, COMPILE]
+    assert recorder[-1]["env"]["ZYNG_ZIG"].endswith(("zig", "zig.exe"))
     pyproject = (tmp_path / "demo" / "pyproject.toml").read_text(encoding="utf-8")
     assert "vendor-zig = false" in pyproject
     assert '"ziglang' not in pyproject.split("[dependency-groups]")[1]
-
-    # first use on this machine ensures the shared env exists
-    assert any(c["argv"][:3] == ["uv", "tool", "install"] for c in recorder)
-    build_calls = [
-        c
-        for c in recorder
-        if c["argv"] == ["uv", "run", "--no-sync", "python", "setup.py", "build_ext", "--inplace"]
-    ]
-    assert build_calls
-    cc = build_calls[-1]["env"]["CC"]
-    assert cc != "python -m ziglang cc"  # resolved to the shared env's own interpreter
-    assert cc.endswith(" -m ziglang cc")
+    assert "compiled the extension" in result.output
 
 
-def test_new_vendor_zig_flag_pins_project_dependency(tmp_path, monkeypatch, recorder) -> None:
+def test_init_prints_the_next_commands(tmp_path, monkeypatch, recorder) -> None:
     monkeypatch.chdir(tmp_path)
-    result = runner.invoke(app, ["new", "demo", "--no-git", "--vendor-zig"])
+    result = runner.invoke(app, ["init", "my demo", "--no-git"])
+    assert result.exit_code == 0, result.output
+    assert result.output.splitlines()[-4:] == [
+        "  cd 'my demo'",
+        "  zyng test",
+        "  zyng build",
+        "  zyng publish",
+    ]
+    assert (tmp_path / "my demo" / "src" / "my_demo" / "_core.pyx").is_file()
+    assert 'name = "my-demo"' in (tmp_path / "my demo" / "pyproject.toml").read_text()
+
+
+def test_init_in_the_current_directory(tmp_path, monkeypatch, recorder) -> None:
+    root = tmp_path / "Here Now"
+    (root / "docs").mkdir(parents=True)
+    (root / ".venv").mkdir()
+    monkeypatch.chdir(root)
+    result = runner.invoke(app, ["init", "--no-git"])
+    assert result.exit_code == 0, result.output
+    assert 'name = "Here-Now"' in (root / "pyproject.toml").read_text()
+    assert (root / "src" / "here_now" / "_core.pyx").is_file()
+    assert "cd " not in result.output
+    assert not any(a[:2] == ["uv", "venv"] for a in _argvs(recorder))  # keeps .venv
+
+
+@pytest.mark.parametrize("existing", ["README.md", "lib/.gitkeep", "tests/test_core.py"])
+def test_init_in_place_never_overwrites(tmp_path, monkeypatch, recorder, existing) -> None:
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / existing).parent.mkdir(exist_ok=True)
+    (tmp_path / existing).write_text("mine")
+    result = runner.invoke(app, ["init"])
+    assert result.exit_code == 1
+    assert existing in result.output
+    assert (tmp_path / existing).read_text() == "mine"
+    assert not (tmp_path / "pyproject.toml").exists()
+    assert recorder == []
+
+
+@pytest.mark.parametrize("command", [["init", "demo"], ["new", "demo"]])
+def test_init_refuses_a_non_empty_directory(tmp_path, monkeypatch, recorder, command) -> None:
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "demo").mkdir()
+    (tmp_path / "demo" / "mine.txt").write_text("mine")
+    assert runner.invoke(app, command).exit_code == 1
+    assert recorder == []
+
+
+def test_new_requires_a_name(tmp_path, monkeypatch, recorder) -> None:
+    monkeypatch.chdir(tmp_path)
+    assert runner.invoke(app, ["new"]).exit_code != 0
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize("repo_marker", [True, False])
+def test_init_runs_git_init_only_outside_a_repo(
+    tmp_path, monkeypatch, recorder, repo_marker
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    if repo_marker:
+        (tmp_path / ".git").write_text("gitdir: elsewhere\n")  # as in a worktree
+    else:
+        # tmp_path itself may sit inside a repository on a developer's machine.
+        if any((d / ".git").exists() for d in tmp_path.parents):
+            pytest.skip("temporary directory is inside a git repository")
+    result = runner.invoke(app, ["init", "demo", "--no-sync"])
+    assert result.exit_code == 0, result.output
+    assert (["git", "init", "-q"] in _argvs(recorder)) is not repo_marker
+
+
+def test_init_vendor_zig_flag_pins_project_dependency(tmp_path, monkeypatch, recorder) -> None:
+    monkeypatch.chdir(tmp_path)
+    result = runner.invoke(app, ["init", "demo", "--no-git", "--vendor-zig"])
     assert result.exit_code == 0, result.output
 
     pyproject = (tmp_path / "demo" / "pyproject.toml").read_text(encoding="utf-8")
@@ -344,51 +645,19 @@ def test_new_vendor_zig_flag_pins_project_dependency(tmp_path, monkeypatch, reco
     assert '"ziglang>=0.13"' in pyproject.split("[dependency-groups]")[1]
 
     # vendored mode never needs the shared uv-tool install
-    assert not any(c["argv"][:3] == ["uv", "tool", "install"] for c in recorder)
-    build_calls = [
-        c
-        for c in recorder
-        if c["argv"] == ["uv", "run", "--no-sync", "python", "setup.py", "build_ext", "--inplace"]
-    ]
-    assert build_calls
-    assert build_calls[-1]["env"]["CC"] == "python -m ziglang cc"
+    assert not any(a[:3] == ["uv", "tool", "install"] for a in _argvs(recorder))
+    assert recorder[-1]["argv"] == COMPILE
+    assert "ZYNG_ZIG" not in recorder[-1]["env"]
 
 
-def test_new_no_sync_skips_venv_and_sync(tmp_path, monkeypatch, recorder) -> None:
+def test_init_no_sync_only_renders(tmp_path, monkeypatch, recorder) -> None:
     monkeypatch.chdir(tmp_path)
-    result = runner.invoke(app, ["new", "demo", "--no-git", "--no-sync"])
+    result = runner.invoke(app, ["init", "demo", "--no-git", "--no-sync"])
     assert result.exit_code == 0, result.output
     assert recorder == [], "no `uv venv`/`uv sync` calls expected with --no-sync"
-    # files are still rendered
     assert (tmp_path / "demo" / "pyproject.toml").is_file()
     assert (tmp_path / "demo" / "src" / "demo" / "_core.pyx").is_file()
-
-
-def test_new_without_no_sync_still_syncs_and_builds(tmp_path, monkeypatch, recorder) -> None:
-    monkeypatch.chdir(tmp_path)
-    result = runner.invoke(app, ["new", "demo", "--no-git"])
-    assert result.exit_code == 0, result.output
-    assert any(c["argv"][:2] == ["uv", "venv"] for c in recorder)
-    assert any(c["argv"][:2] == ["uv", "sync"] for c in recorder)
-    assert any(c["argv"][:2] == ["uv", "run"] for c in recorder)
-
-
-def test_new_reports_progress_for_deps_and_build(tmp_path, monkeypatch, recorder) -> None:
-    monkeypatch.chdir(tmp_path)
-    result = runner.invoke(app, ["new", "demo", "--no-git"])
-    assert result.exit_code == 0, result.output
-    output = result.output.lower()
-    assert "installed build dependencies" in output
-    assert "compiled the extension" in output
-
-
-def test_new_no_sync_skips_build_messages(tmp_path, monkeypatch, recorder) -> None:
-    monkeypatch.chdir(tmp_path)
-    result = runner.invoke(app, ["new", "demo", "--no-git", "--no-sync"])
-    assert result.exit_code == 0, result.output
-    output = result.output.lower()
-    assert "installed build dependencies" not in output
-    assert "compiled the extension" not in output
+    assert "compiled the extension" not in result.output
 
 
 def test_info_runs_in_project(tmp_path, monkeypatch, recorder) -> None:
@@ -398,6 +667,8 @@ def test_info_runs_in_project(tmp_path, monkeypatch, recorder) -> None:
     assert result.exit_code == 0, result.output
     assert "demo" in result.output
     assert "package" in result.output
+    assert "_core" in result.output
+    assert "zig binary" in result.output
 
 
 # ---------------------------------------------------------------------------
@@ -982,7 +1253,22 @@ def test_add_c_git_target_passed_through_and_note_printed(tmp_path, monkeypatch)
     assert cmd_result.exit_code == 0, cmd_result.output
     assert calls == ["x86_64-windows-gnu"]
     normalized_output = " ".join(cmd_result.output.split())
-    assert "zyng build --target x86_64-windows-gnu" in normalized_output
+    assert "only cross-builds for Linux" in normalized_output
+    assert "zyng build --target" not in normalized_output
+
+
+def test_add_c_git_linux_target_suggests_cross_build(tmp_path, monkeypatch) -> None:
+    _make_project(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    result = _fake_git_result(tmp_path, name="mylib")
+    monkeypatch.setattr(gitdep, "fetch_and_build", lambda *a, **kw: result)
+
+    cmd_result = runner.invoke(
+        app,
+        ["add-c", "--git", "https://example.com/mylib", "--target", "aarch64-linux-gnu"],
+    )
+    assert cmd_result.exit_code == 0, cmd_result.output
+    assert "zyng build --target aarch64-linux-gnu" in " ".join(cmd_result.output.split())
 
 
 def test_add_c_target_without_git_errors(tmp_path, monkeypatch) -> None:

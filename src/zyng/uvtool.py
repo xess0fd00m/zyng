@@ -84,6 +84,7 @@ def sync(
     cwd: Path,
     dev: bool = True,
     no_install_project: bool = False,
+    inexact: bool = False,
     env: Optional[Mapping[str, str]] = None,
 ) -> None:
     """Resolve and install dependencies (``uv sync``).
@@ -97,7 +98,8 @@ def sync(
             it on failure, so installing the project normally hides zig's
             actual compile behind a static spinner; callers that want visible
             compile output should pass True here and build separately (see
-            :func:`zyng.builder.build`).
+            :func:`zyng.builder.develop`).
+        inexact: Keep packages that are not in the lockfile (``--inexact``).
         env: Environment overrides merged onto ``os.environ`` (e.g. the zig
             compiler env, so the editable build compiles with zig rather than
             the system C compiler).
@@ -107,6 +109,8 @@ def sync(
         argv += ["--no-dev"]
     if no_install_project:
         argv += ["--no-install-project"]
+    if inexact:
+        argv += ["--inexact"]
     _run(argv, cwd=cwd, env=env)
 
 
@@ -126,8 +130,8 @@ def tool_install(spec: str) -> None:
 
 
 def add(cwd: Path, packages: Sequence[str], dev: bool = False) -> None:
-    """Add dependency(ies) to the project (``uv add [--dev] <packages>``)."""
-    argv: List[str] = [UV, "add"]
+    """Record dependency(ies) and lock them (``uv add --no-sync``), without installing."""
+    argv: List[str] = [UV, "add", "--no-sync"]
     if dev:
         argv += ["--dev"]
     argv += list(packages)
@@ -135,8 +139,8 @@ def add(cwd: Path, packages: Sequence[str], dev: bool = False) -> None:
 
 
 def remove(cwd: Path, packages: Sequence[str], dev: bool = False) -> None:
-    """Remove dependency(ies) from the project (``uv remove [--dev] <packages>``)."""
-    argv: List[str] = [UV, "remove"]
+    """Drop dependency(ies) and relock (``uv remove --no-sync``), without uninstalling."""
+    argv: List[str] = [UV, "remove", "--no-sync"]
     if dev:
         argv += ["--dev"]
     argv += list(packages)
@@ -146,27 +150,43 @@ def remove(cwd: Path, packages: Sequence[str], dev: bool = False) -> None:
 def build_dist(
     cwd: Path,
     env: Optional[Mapping[str, str]] = None,
-    sdist: bool = True,
-    wheel: bool = True,
+    python: Optional[str] = None,
+    out_dir: Optional[Path] = None,
 ) -> None:
-    """Build redistributable artifacts (``uv build``).
+    """Build the sdist, then the wheel from that sdist (``uv build``).
 
     Args:
         cwd: Project root.
-        env: Environment overrides merged onto ``os.environ`` (e.g. the zig
-            compiler env, so the wheel compiles with zig rather than the system
-            C compiler).
-        sdist: Build the source distribution. When both ``sdist`` and ``wheel``
-            are True, ``uv build`` is invoked with no selector (builds both).
-        wheel: Build the wheel.
+        env: Environment overrides merged onto ``os.environ`` (see
+            :func:`zyng.builder.build_env`).
+        python: Interpreter or version to build the wheel for.
+        out_dir: Where to write them instead of ``dist/``.
     """
     argv: List[str] = [UV, "build"]
-    # uv build with no selector builds both; pass a selector only to narrow.
-    if sdist and not wheel:
-        argv += ["--sdist"]
-    elif wheel and not sdist:
-        argv += ["--wheel"]
+    if python is not None:
+        argv += ["--python", python]
+    if out_dir is not None:
+        argv += ["--out-dir", str(out_dir)]
     _run(argv, cwd=cwd, env=env)
+
+
+def publish(
+    cwd: Path,
+    files: Sequence[Path],
+    index: Optional[str] = None,
+    publish_url: Optional[str] = None,
+    dry_run: bool = False,
+) -> None:
+    """Upload distributions (``uv publish``). Credentials are entirely uv's business."""
+    argv: List[str] = [UV, "publish"]
+    if index is not None:
+        argv += ["--index", index]
+    if publish_url is not None:
+        argv += ["--publish-url", publish_url]
+    if dry_run:
+        argv += ["--dry-run"]
+    argv += [str(f) for f in files]
+    _run(argv, cwd=cwd)
 
 
 def run(

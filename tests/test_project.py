@@ -172,3 +172,12 @@ def test_local_dependency_has_no_source_after_round_trip(tmp_path: Path) -> None
     zlib = project.find_c_dependency("zlib")
     assert zlib is not None
     assert zlib.source is None
+
+
+def test_project_load_discovers_modules_in_subpackages(tmp_path: Path) -> None:
+    _make_project(tmp_path)
+    (tmp_path / "src/demo/sub").mkdir()
+    (tmp_path / "src/demo/sub/_extra.pyx").write_text("")
+    project = Project.load(tmp_path)
+    assert project.modules == ["_core", "sub._extra"]
+    assert all(path.is_file() for path in project.module_sources())

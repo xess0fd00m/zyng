@@ -7,7 +7,7 @@
 # Handy for exercising the scaffolder end-to-end after code changes.
 #
 # Usage:
-#   ./recreate-test-project.sh [name] [-- <extra zyng new args>]
+#   ./recreate-test-project.sh [name] [-- <extra zyng init args>]
 #
 # Examples:
 #   ./recreate-test-project.sh                 # default name
@@ -16,7 +16,7 @@
 #
 # Env:
 #   ZYNG_TEST_DIR   parent dir to create the project under (default: ./.testbed)
-#   NO_BUILD=1      skip 'zyng build'
+#   NO_BUILD=1      skip 'zyng build' (wheel + sdist into dist/)
 #   NO_TEST=1       skip 'zyng test'
 
 set -euo pipefail
@@ -27,7 +27,7 @@ cd "$REPO_ROOT"
 
 NAME="${1:-zyngtest}"
 if [[ $# -gt 0 ]]; then shift; fi
-# Drop a leading "--" separator if present, pass the rest to 'zyng new'.
+# Drop a leading "--" separator if present, pass the rest to 'zyng init'.
 if [[ "${1:-}" == "--" ]]; then shift; fi
 EXTRA_ARGS=("$@")
 
@@ -55,9 +55,9 @@ if [[ -e "$TARGET" ]]; then
 fi
 mkdir -p "$TESTBED"
 
-# 2. Re-create it fresh. 'zyng new' creates ./<name>/ under the cwd.
+# 2. Re-create it fresh. 'zyng init' creates ./<name>/ under the cwd.
 echo ">> Creating new project '$NAME' in $TESTBED ${EXTRA_ARGS:+(args: ${EXTRA_ARGS[*]})}"
-( cd "$TESTBED" && "${ZYNG[@]}" new "$NAME" "${EXTRA_ARGS[@]}" )
+( cd "$TESTBED" && "${ZYNG[@]}" init "$NAME" "${EXTRA_ARGS[@]}" )
 
 # 3. Optionally build and test the generated project.
 if [[ "${NO_BUILD:-0}" != "1" ]]; then

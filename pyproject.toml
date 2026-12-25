@@ -22,6 +22,8 @@ dependencies = [
     "tomlkit>=0.13",
     "conan>=2.0",
     "autopxd2>=2.4",
+    "packaging>=23",
+    "auditwheel>=6.8; sys_platform == 'linux'",
 ]
 
 [project.scripts]

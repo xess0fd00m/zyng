@@ -17,7 +17,7 @@ configuration plus the resolved filesystem layout.
                                    -- omitted means a plain local directory (``add-c``'s
                                    original ``--include``/``--lib`` behavior).
     vendor-zig     : bool         Whether this project pins its own ``ziglang`` dev
-                                   dependency (``zyng new --vendor-zig``) instead of
+                                   dependency (``zyng init --vendor-zig``) instead of
                                    using the ``ziglang`` env shared across all zyng
                                    projects. Defaults to False (shared).
 
@@ -153,7 +153,8 @@ class Project:
     Attributes:
         root: Project root (directory containing ``pyproject.toml``).
         package: Import package name (``src/<package>/``).
-        modules: Cython module names (each compiled to ``<package>.<module>``).
+        modules: Cython module names found under ``src/<package>/``, dotted for
+            subpackages (each compiled to ``<package>.<module>``).
         c_dependencies: Local C/C++ dependencies from ``[tool.zyng]``
             ``c-dependencies``. Empty list means no C/C++ deps.
         vendor_zig: Whether this project pins its own ``ziglang`` dev
@@ -194,7 +195,11 @@ class Project:
         root = Path(root).resolve()
         table = read_zyng_table(root / PYPROJECT_NAME)
         package = str(table["package"])
-        modules = [str(m) for m in table.get("modules", ["_core"])]
+        src_dir = root / "src" / package
+        modules = [
+            ".".join(path.relative_to(src_dir).with_suffix("").parts)
+            for path in sorted(src_dir.rglob("*.pyx"))
+        ]
         c_dependencies = [
             CDependency.from_mapping(dep) for dep in table.get("c-dependencies", [])
         ]
@@ -228,8 +233,8 @@ class Project:
         return self.root / "lib"
 
     def module_sources(self) -> List[Path]:
-        """Return the ``.pyx`` source paths for all configured modules."""
-        return [self.src_dir / f"{m}.pyx" for m in self.modules]
+        """Return the ``.pyx`` source paths for all modules."""
+        return [self.src_dir.joinpath(*m.split(".")).with_suffix(".pyx") for m in self.modules]
 
     def find_c_dependency(self, name: str) -> Optional[CDependency]:
         """Return the registered :class:`CDependency` named ``name``, if any."""

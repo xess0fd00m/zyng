@@ -1,18 +1,12 @@
-"""Compile the project's Cython extensions using zig as the C/C++ compiler.
+"""Compile a project with zig: in place for development, or into wheels.
 
-The build never calls a system gcc/clang. Instead it points setuptools'
-distutils compiler at the ``ziglang`` PyPI module by exporting compiler
-environment variables, then runs the project's ``setup.py build_ext --inplace``
-inside the project's uv venv.
+All compiler setup lives in the generated ``setup.py``. This module only tells
+it where zig is and what to build, through three environment variables:
 
-Build data-flow:
-    *.pyx --(cythonize in setup.py)--> *.c --(zig cc via env)--> *.so/*.pyd
-    --> importable as ``<package>.<module>``
-
-C/C++ dependency flags (``include``/``lib``/``libraries`` from ``zyng add-c``)
-are read directly out of ``[tool.zyng.c-dependencies]`` by the generated
-``setup.py`` itself -- there is no environment-variable bridge for them, so
-:func:`compile_env` only ever needs to supply the zig compiler environment.
+* ``ZYNG_ZIG`` -- path of the zig binary (vendored projects leave it unset, so
+  ``setup.py`` imports their own ``ziglang``);
+* ``ZYNG_TARGET_ARCH`` -- CPU architecture of a cross-build;
+* ``CFLAGS`` -- ``-O3`` for optimised builds, followed by the user's own flags.
 
 Two ways a project can get ``ziglang``, per its ``[tool.zyng] vendor-zig``
 flag:
@@ -20,26 +14,37 @@ flag:
 * **shared (default)** -- one ``ziglang`` env, installed once via
   ``uv tool install`` and reused by every zyng project, avoiding a ~20,000
   file reinstall (the ``ziglang`` wheel bundles the full zig toolchain) on
-  every ``zyng new``/``zyng build``. :func:`ziglang_python` resolves an
-  absolute path to that shared env's interpreter.
-* **vendored** (``--vendor-zig``) -- ``ziglang`` is a pinned dev dependency
-  of the project itself, installed into its own venv, exactly as zyng did
-  before this shared-install support existed.
+  every new project.
+* **vendored** (``--vendor-zig``) -- ``ziglang`` is a dev dependency of the
+  project itself, installed into its own venv.
 """
 
 from __future__ import annotations
 
+import json
+import os
+import re
+import shutil
 import sys
+import sysconfig
+import tempfile
 from pathlib import Path
-from typing import Optional
+from typing import List, Optional, Sequence
 
-from zyng import uvtool
+from packaging.utils import parse_wheel_filename
+
+from zyng import toolexe, uvtool
 from zyng.project import Project
 
 #: Version constraint used both for the vendored dev-dependency (see
 #: ``pyproject.toml.j2``) and the shared ``uv tool install`` env, so the two
 #: modes start from the same floor.
 ZIGLANG_SPEC = "ziglang>=0.13"
+
+#: CPU architectures ``build --target`` can cross-compile to.
+CROSS_ARCHES = ("x86_64", "aarch64")
+
+_PLATFORM_RE = re.compile(r"^(manylinux|musllinux)_(\d+)_(\d+)_(\w+)$")
 
 
 def ziglang_python(vendor_zig: bool) -> str:
@@ -55,17 +60,11 @@ def ziglang_python(vendor_zig: bool) -> str:
         Otherwise an absolute path to the shared ``uv tool install ziglang``
         env's interpreter, installing it first if this is the first time
         any project has needed it. Backslashes are normalised to forward
-        slashes (see the "Windows caveat" on :func:`zig_env`'s CC/CXX/AR
-        strings going through distutils' backslash-eating ``split_quoted``).
+        slashes, because the result ends up in compiler command strings that
+        are split like a shell would, eating backslashes.
     """
     if vendor_zig:
         return "python"
-    # distutils' set_executables() runs CC/CXX/AR strings through
-    # split_quoted(), which follows Unix shell-like backslash-escape rules
-    # and silently *strips* every backslash (e.g. "C:\Users\...\python.exe"
-    # becomes "C:UsersPython.exe"). Windows accepts forward slashes just as
-    # well and split_quoted() leaves them untouched, so normalize here --
-    # same fix as sys.executable gets in _zyng_build.py.j2.
     return str(_shared_ziglang_python()).replace("\\", "/")
 
 
@@ -79,135 +78,195 @@ def _shared_ziglang_python() -> Path:
     return python_path
 
 
-def zig_env(
-    target: Optional[str] = None, release: bool = False, python: str = "python"
+def zig_binary() -> Path:
+    """Return the zig binary of the shared ``ziglang`` env, installing it if missing."""
+    result = uvtool._run(
+        [
+            _shared_ziglang_python(),
+            "-I",
+            "-c",
+            "import os, ziglang; print(os.path.dirname(ziglang.__file__))",
+        ],
+        capture=True,
+    )
+    return Path(result.stdout.strip()) / ("zig.exe" if sys.platform == "win32" else "zig")
+
+
+def _target_arch(target: str) -> str:
+    """Return the CPU architecture of ``target``, rejecting what cannot be cross-built."""
+    if sys.platform == "linux":
+        # setup.py takes the libc from the host Python, so only that one works.
+        libc = "musl" if "musl" in sysconfig.get_config_var("EXT_SUFFIX") else "gnu"
+        supported = {f"{arch}-linux-{libc}": arch for arch in CROSS_ARCHES}
+        if target in supported:
+            return supported[target]
+        hint = "This machine can build: " + ", ".join(supported) + "."
+    else:
+        hint = "Cross-building is only supported on a Linux host."
+    raise RuntimeError(
+        f"Unsupported target {target!r}. {hint} Windows and macOS wheels must be "
+        "built on that OS, because they need that platform's Python headers and "
+        "import library."
+    )
+
+
+def build_env(
+    project: Project,
+    release: bool = False,
+    target: Optional[str] = None,
 ) -> "dict[str, str]":
-    """Return the environment overrides that make distutils compile with zig.
-
-    The returned mapping is meant to be merged onto ``os.environ`` for the
-    ``setup.py build_ext`` subprocess. It sets the distutils compiler hooks
-    plus optimisation flags:
-
-        CC          = "<python> -m ziglang cc"
-        CXX         = "<python> -m ziglang c++"
-        LDSHARED    = "<python> -m ziglang cc -shared"
-        LDCXXSHARED = "<python> -m ziglang c++ -shared"
-        AR          = "<python> -m ziglang ar"
-        ARFLAGS     = "rcs"
-        CFLAGS      = "-O3" if release else "-O2"
-
-    where ``<python>`` is the ``python`` argument -- see :func:`ziglang_python`
-    for how callers resolve it (bare ``"python"``, run under ``uv run``, for a
-    vendored ``ziglang``; an absolute interpreter path for the shared env
-    otherwise, since that must work regardless of which venv is active).
-
-    When ``target`` is given (cross-compilation), ``-target <triple>`` is
-    appended to CC, CXX, LDSHARED and LDCXXSHARED.
-
-    macOS caveat:
-        On macOS the distutils default ``LDSHARED``/``LDCXXSHARED`` use
-        ``-bundle -undefined dynamic_lookup`` rather than ``-shared``. Because
-        we override both wholesale, the overrides must themselves carry
-        ``-undefined dynamic_lookup`` (and zig accepts ``-shared`` there) so
-        that Python extension symbols resolve lazily against the host
-        interpreter.
-
-    Windows caveat:
-        distutils' ``customize_compiler`` unconditionally builds an archiver
-        string as ``AR + ' ' + os.environ.get('ARFLAGS', <sysconfig default>)``.
-        Windows' sysconfig has no ``ARFLAGS`` entry at all (it's a POSIX
-        Makefile concept), so without an explicit ``ARFLAGS`` env var that
-        falls back to ``None`` and the concatenation raises a ``TypeError``
-        before the build ever gets to invoke a compiler. Exporting ``ARFLAGS``
-        ourselves guarantees a real string on every platform.
+    """Return the environment variables the project's ``setup.py`` needs.
 
     Args:
-        target: Optional zig target triple for cross-compilation.
-        release: When True, optimise with ``-O3`` instead of ``-O2``.
+        project: The project about to be built.
+        release: Optimise with ``-O3``; the user's ``CFLAGS`` still come last.
+        target: Cross-compile for this target (see :func:`_target_arch`).
 
-    Returns:
-        A ``dict[str, str]`` of environment variable overrides.
+    Raises:
+        RuntimeError: If ``target`` cannot be cross-built here.
     """
-    cc = f"{python} -m ziglang cc"
-    cxx = f"{python} -m ziglang c++"
-    ar = f"{python} -m ziglang ar"
-    ldshared = f"{cc} -shared"
-    ldcxxshared = f"{cxx} -shared"
-
+    env: "dict[str, str]" = {}
     if target:
-        suffix = f" -target {target}"
-        cc += suffix
-        cxx += suffix
-        ldshared += suffix
-        ldcxxshared += suffix
-
-    if sys.platform == "darwin":
-        ldshared += " -undefined dynamic_lookup"
-        ldcxxshared += " -undefined dynamic_lookup"
-
-    return {
-        "CC": cc,
-        "CXX": cxx,
-        "LDSHARED": ldshared,
-        "LDCXXSHARED": ldcxxshared,
-        "AR": ar,
-        "ARFLAGS": "rcs",
-        "CFLAGS": "-O3" if release else "-O2",
-    }
+        env["ZYNG_TARGET_ARCH"] = _target_arch(target)
+    if release:
+        env["CFLAGS"] = " ".join(filter(None, ["-O3", os.environ.get("CFLAGS")]))
+    if not project.vendor_zig:
+        env["ZYNG_ZIG"] = str(zig_binary())
+    return env
 
 
-def compile_env(
-    project: Project,
-    release: bool = False,
-    target: Optional[str] = None,
-) -> "dict[str, str]":
-    """Return the full compile environment for ``project``.
+def develop(project: Project, release: bool = False) -> None:
+    """Compile ``project``'s extensions in place, next to their sources.
 
-    Args:
-        project: The project about to be built; its ``vendor_zig`` flag
-            selects which ``ziglang`` (shared or vendored) supplies the
-            compiler -- see :func:`ziglang_python`.
-        release: Build optimised (``-O3``) when True.
-        target: Optional zig target triple for cross-compilation.
-
-    Returns:
-        A ``dict[str, str]`` of environment variable overrides.
-    """
-    return zig_env(target=target, release=release, python=ziglang_python(project.vendor_zig))
-
-
-def build(
-    project: Project,
-    release: bool = False,
-    target: Optional[str] = None,
-) -> None:
-    """Compile ``project``'s extensions in place using the zig environment.
-
-    Orchestrates ``uv run --no-sync python setup.py build_ext --inplace``
-    with the environment from :func:`compile_env` merged on top of the
-    current environment.
-
-    ``--no-sync`` matters here: without it, ``uv run`` implicitly syncs and
-    builds the project itself first -- running its custom PEP 517 backend
-    (``_zyng_build.py``) in a throwaway build-isolation env -- which is a
-    second, completely uncached compile through zig on every call (measured
-    at ~4 minutes vs. ~3 seconds for the ``setup.py`` compile alone). The
-    venv's actual dependencies are kept current by the explicit
-    ``uv sync --no-install-project`` step in ``cli._scaffold_and_setup`` (and
-    by ``zyng add``/``zyng remove``), so skipping ``uv run``'s own sync here
-    is safe.
+    ``uv run --no-sync`` matters: a plain ``uv run`` would first install the
+    project through an isolated build, compiling everything a second time and
+    hiding the compiler's output.
 
     Args:
         project: The project to build.
-        release: Build optimised (``-O3``) when True.
-        target: Optional zig target triple for cross-compilation.
+        release: Optimise with ``-O3`` and recompile everything, since changed
+            flags alone do not make ``build_ext`` rebuild.
 
     Raises:
-        subprocess.CalledProcessError: If the build subprocess fails.
+        subprocess.CalledProcessError: If a subprocess fails.
     """
-    uvtool.run(
-        project.root,
-        ["python", "setup.py", "build_ext", "--inplace"],
-        env=compile_env(project, release=release, target=target),
-        no_sync=True,
+    env = build_env(project, release=release)
+    uvtool.sync(project.root, no_install_project=True, inexact=True, env=env)
+    argv = ["python", "setup.py", "build_ext", "--inplace"]
+    if release:
+        argv.append("--force")
+    uvtool.run(project.root, argv, env=env, no_sync=True)
+
+
+def build_wheel(
+    project: Project,
+    release: bool = True,
+    target: Optional[str] = None,
+    pythons: Sequence[str] = (),
+    sdist: bool = True,
+) -> List[Path]:
+    """Build wheels (and the sdist) of ``project`` into ``dist/``.
+
+    Each wheel is built from the sdist, in a temporary directory, so nothing
+    left over from ``develop`` or another architecture can end up in it. On
+    Linux nothing reaches ``dist/`` unless every wheel passes :func:`audit_wheel`.
+
+    Args:
+        project: The project to build.
+        release: Optimise with ``-O3``.
+        target: Cross-compile for this target.
+        pythons: Python versions to build wheels for; defaults to the one in
+            the project's venv, or uv's choice if there is no venv yet.
+        sdist: Also keep the source distribution.
+
+    Returns:
+        The paths written.
+    """
+    env = build_env(project, release=release, target=target)
+    if not pythons:
+        bin_dir, exe = ("Scripts", "python.exe") if sys.platform == "win32" else ("bin", "python")
+        venv_python = project.root / ".venv" / bin_dir / exe
+        pythons = [str(venv_python) if venv_python.exists() else None]
+
+    with tempfile.TemporaryDirectory(prefix="zyng-build-") as tmp:
+        built: "dict[str, Path]" = {}
+        for index, python in enumerate(pythons):
+            out_dir = Path(tmp) / str(index)
+            uvtool.build_dist(project.root, env=env, python=python, out_dir=out_dir)
+            for wheel in out_dir.glob("*.whl"):
+                if sys.platform == "linux":
+                    audit_wheel(wheel)
+                built[wheel.name] = wheel
+            if sdist:
+                for archive in out_dir.glob("*.tar.gz"):
+                    built[archive.name] = archive
+
+        dist = project.root / "dist"
+        dist.mkdir(exist_ok=True)
+        written = []
+        for name, path in built.items():
+            shutil.move(str(path), str(dist / name))
+            written.append(dist / name)
+    return written
+
+
+def audit_wheel(wheel: Path) -> None:
+    """Check with ``auditwheel`` that ``wheel`` runs wherever its tag says it does.
+
+    Raises:
+        RuntimeError: Naming the libraries and symbols that break the promise.
+    """
+    tags = {tag.platform for tag in parse_wheel_filename(wheel.name)[3]}
+    if tags == {"any"}:
+        return
+    proc = uvtool._run(
+        [toolexe.resolve("auditwheel"), "show", "--json", wheel],
+        capture=True,
+        check=False,
     )
+    try:
+        report = json.loads(proc.stdout)
+        policy = report["overall_tag"]
+    except (ValueError, KeyError):
+        raise RuntimeError(f"auditwheel could not check {wheel.name}: {proc.stdout.strip()}")
+
+    found = _PLATFORM_RE.match(policy)
+    for tag in sorted(tags):
+        claimed = _PLATFORM_RE.match(tag)
+        if not claimed:
+            continue  # bare linux_* promises nothing; `publish` refuses it
+        if (
+            found
+            and found.group(1, 4) == claimed.group(1, 4)
+            and (int(found[2]), int(found[3])) <= (int(claimed[2]), int(claimed[3]))
+        ):
+            continue
+        raise RuntimeError(
+            f"{wheel.name} is tagged {tag}, but auditwheel says it is only {policy}.\n"
+            + "\n".join(_offenders(report, tag))
+        )
+
+
+def _offenders(report: dict, tag: str) -> List[str]:
+    """Describe, from an auditwheel report, what keeps a wheel from meeting ``tag``."""
+    lines = []
+    upgrade = report.get("policy_upgrades", {}).get(tag, {})
+    libs = set(report.get("external_libs", {})) | set(upgrade.get("libs_to_eliminate", []))
+    if libs:
+        lines.append("  needs libraries the wheel does not carry: " + ", ".join(sorted(libs)))
+    for lib, symbols in upgrade.get("blacklisted_symbols", {}).items():
+        lines.append(f"  forbidden symbols from {lib}: {', '.join(symbols)}")
+    # A glibc that is too new only shows up as versioned symbols.
+    claimed = _PLATFORM_RE.match(tag)
+    limit = (int(claimed[2]), int(claimed[3]))
+    for lib, versions in report.get("versioned_symbols", {}).items():
+        # Not every GLIBC_ entry is a number (GLIBC_PRIVATE, GLIBC_ABI_DT_RELR).
+        newer = [
+            v
+            for v in versions
+            if (number := re.match(r"GLIBC_(\d+)\.(\d+)", v))
+            and (int(number[1]), int(number[2])) > limit
+        ]
+        if newer:
+            lines.append(f"  symbols too new from {lib}: {', '.join(newer)}")
+    return lines or ["  run `auditwheel show` on the wheel for details"]

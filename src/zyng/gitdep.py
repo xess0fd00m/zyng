@@ -285,6 +285,8 @@ def _build_cmake(
         f"-DCMAKE_AR={wrappers['ar']}",
         f"-DCMAKE_INSTALL_PREFIX={install_dir}",
         "-DCMAKE_BUILD_TYPE=Release",
+        # CMake 4 refuses projects that declare support for CMake < 3.5.
+        "-DCMAKE_POLICY_VERSION_MINIMUM=3.5",
         "-DBUILD_SHARED_LIBS=OFF",
     ]
     if target:

@@ -706,3 +706,14 @@ def test_zig_path_failure_is_a_clear_error(monkeypatch, tmp_path: Path) -> None:
 
     with pytest.raises(RuntimeError, match="No module named 'ziglang'"):
         _REAL_ZIG_PATH(_project(tmp_path))
+
+
+def test_cmake_step_accepts_projects_older_than_cmake_4_allows(tmp_path: Path, monkeypatch) -> None:
+    calls = []
+    monkeypatch.setattr(gitdep, "write_zig_wrappers", lambda p, d, tools, target=None: {k: d / k for k in tools})
+    monkeypatch.setattr(gitdep, "_run", lambda argv, cwd=None: calls.append(list(argv)))
+    clone = tmp_path / "clone"
+    clone.mkdir()
+    (clone / "CMakeLists.txt").touch()
+    gitdep._build_cmake(_project(tmp_path), clone, tmp_path / "install")
+    assert "-DCMAKE_POLICY_VERSION_MINIMUM=3.5" in calls[0]

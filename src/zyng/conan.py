@@ -78,7 +78,7 @@ def _write_zig_profiles(project: Project, work_dir: Path) -> Tuple[Path, Path]:
 
     The binaries on ConanCenter are built with gcc and libstdc++, whose C++
     symbols never match zig's libc++: the extension links, then fails to
-    import. No binary there matches this profile, so ``--build=missing``
+    import. On Windows they are MSVC's, which zig cannot link at all. No binary there matches this profile, so ``--build=missing``
     compiles the package (and its dependencies) with zig, for the same target
     as the extension.
     """
@@ -89,11 +89,13 @@ def _write_zig_profiles(project: Project, work_dir: Path) -> Tuple[Path, Path]:
         {"cc": "cc", "cxx": "c++", "ar": "ar", "ranlib": "ranlib"},
         target=project.zig_target(),
     )
-    arch = {"aarch64": "armv8"}.get(platform.machine(), platform.machine())
+    windows = sys.platform == "win32"
+    machine = platform.machine().lower()
+    arch = {"aarch64": "armv8", "arm64": "armv8", "amd64": "x86_64"}.get(machine, machine)
     compilers = json.dumps({"c": str(wrappers["cc"]), "cpp": str(wrappers["cxx"])})
     lines = [
         "[settings]",
-        "os=Linux",
+        f"os={'Windows' if windows else 'Linux'}",
         f"arch={arch}",
         "build_type=Release",
         "compiler=clang",
@@ -102,7 +104,7 @@ def _write_zig_profiles(project: Project, work_dir: Path) -> Tuple[Path, Path]:
         "compiler.cppstd=17",
         "[options]",
         "*:shared=False",
-        "*:fPIC=True",
+        *([] if windows else ["*:fPIC=True"]),
         "[conf]",
         f"tools.build:compiler_executables={compilers}",
         "[buildenv]",
@@ -113,8 +115,9 @@ def _write_zig_profiles(project: Project, work_dir: Path) -> Tuple[Path, Path]:
     ]
     host, build = work_dir / "zig-host.profile", work_dir / "zig-build.profile"
     build.write_text("\n".join(lines) + "\n", encoding="utf-8")
-    if shutil.which("cmake") is None:
-        # Most recipes need CMake; ConanCenter has prebuilt ones.
+    if windows or shutil.which("cmake") is None:
+        # Most recipes need CMake; ConanCenter has prebuilt ones. On Windows
+        # its default generator would look for Visual Studio.
         lines.insert(lines.index("[buildenv]"), "tools.cmake.cmaketoolchain:generator=Ninja")
         lines += ["[tool_requires]", "cmake/[>=3.25 <4]", "ninja/[>=1.11]"]
     host.write_text("\n".join(lines) + "\n", encoding="utf-8")
@@ -150,7 +153,7 @@ def install(
 ) -> ConanPackage:
     """Install ``ref`` and its dependencies via Conan into ``deploy_dir``.
 
-    On Linux packages are built with zig (see :func:`_write_zig_profiles`);
+    On Linux and Windows packages are built with zig (see :func:`_write_zig_profiles`);
     elsewhere Conan's default profile is used.
 
     The headers, libraries and linker names come from the ``cpp_info`` in
@@ -178,11 +181,13 @@ def install(
         "--build=missing",
         "--format=json",
     ]
-    if sys.platform == "linux":
+    if sys.platform in ("linux", "win32"):
         host, build = _write_zig_profiles(project, deploy_dir)
         argv += [f"-pr:h={host}", f"-pr:b={build}"]
     else:
         _ensure_default_profile()
+        if sys.platform == "darwin":
+            argv += ["-s:h", f"os.version={(project.zig_target() or '').rpartition('-macos.')[2]}"]
     for option in options:
         argv += ["-o", f"{name}/*:{option}"]
 

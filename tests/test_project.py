@@ -191,5 +191,9 @@ def test_zig_target_pins_glibc_and_leaves_other_targets_alone(monkeypatch) -> No
     assert project.zig_target() == "x86_64-linux-gnu.2.17"
     assert project.zig_target("aarch64-linux-gnu") == "aarch64-linux-gnu.2.17"
     assert project.zig_target("x86_64-windows-gnu") == "x86_64-windows-gnu"
-    monkeypatch.setattr("sys.platform", "darwin")
+    monkeypatch.setattr("sys.platform", "win32")
     assert project.zig_target() is None
+    monkeypatch.setattr("sys.platform", "darwin")
+    monkeypatch.setattr("platform.machine", lambda: "arm64")
+    monkeypatch.delenv("MACOSX_DEPLOYMENT_TARGET", raising=False)
+    assert project.zig_target() == "aarch64-macos.11.0"

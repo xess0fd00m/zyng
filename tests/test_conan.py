@@ -325,3 +325,17 @@ def test_linux_builds_with_zig_and_libcxx(
     # A missing cmake is fetched by Conan, but never to build cmake itself.
     assert ("[tool_requires]" in host) is (cmake is None)
     assert "[tool_requires]" not in build
+
+
+def test_windows_builds_with_zig_and_ninja(fake_conan_run, tmp_path: Path, monkeypatch) -> None:
+    calls, state = fake_conan_run
+    monkeypatch.setattr(conan.sys, "platform", "win32")
+    monkeypatch.setattr(conan.platform, "machine", lambda: "AMD64")
+    state["stdout"] = _graph_json("fmt", "fmt/10.2.1", "/x/include", "/x/lib", ["fmt"])
+
+    conan.install(PROJECT, "fmt/10.2.1", [], tmp_path / "deploy")
+
+    profile = Path(next(a for a in calls[0] if a.startswith("-pr:h="))[6:]).read_text()
+    for line in ("os=Windows", "arch=x86_64", "compiler.libcxx=libc++", "ninja/[>=1.11]"):
+        assert line in profile
+    assert "fPIC" not in profile

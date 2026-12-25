@@ -179,7 +179,7 @@ def write_zig_wrappers(
             argv = [sys.executable, "-m", "zyng.zigcc", subcommand]
             # ZYNG_TARGET is set even when empty, so an inherited one can't
             # silently cross-compile a build meant for the host.
-            env = {"ZYNG_ZIG": zig, "ZYNG_TARGET": target or ""}
+            env = {"ZYNG_ZIG": zig, "ZYNG_TARGET": target or "", "ZYNG_CC_NO_WERROR": "1"}
         else:
             argv = [*_ziglang_invocation_prefix(project), "-m", "ziglang", subcommand]
             env = {}
@@ -288,6 +288,7 @@ def _build_cmake(
         # CMake 4 refuses projects that declare support for CMake < 3.5.
         "-DCMAKE_POLICY_VERSION_MINIMUM=3.5",
         "-DBUILD_SHARED_LIBS=OFF",
+        "-DBUILD_TESTING=OFF",
     ]
     if target:
         # Puts CMake in proper cross-compiling mode (CMAKE_CROSSCOMPILING=TRUE),

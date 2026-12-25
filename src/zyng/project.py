@@ -28,6 +28,7 @@ user's formatting and comments. (Generated ``setup.py`` instead uses stdlib
 
 from __future__ import annotations
 
+import os
 import platform
 import sys
 import sysconfig
@@ -248,6 +249,9 @@ class Project:
             target: A triple the user asked for; only gets the glibc version.
         """
         if target is None:
+            if sys.platform == "darwin":
+                arch = {"arm64": "aarch64"}.get(platform.machine(), platform.machine())
+                return f"{arch}-macos.{os.environ.get('MACOSX_DEPLOYMENT_TARGET', '11.0')}"
             if sys.platform != "linux":
                 return None
             libc = "musl" if "musl" in (sysconfig.get_config_var("EXT_SUFFIX") or "") else "gnu"

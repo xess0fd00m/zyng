@@ -422,3 +422,13 @@ def test_host_glibc_libraries_are_not_linked_by_path(path: str, expected: str) -
     assert expected in args
     # Without a pinned target the host's libraries are the right ones.
     assert path in zigcc.translate(["a.o", path], "cc")[0]
+
+
+def test_werror_is_ignored_only_when_asked(monkeypatch) -> None:
+    commands = []
+    monkeypatch.setattr(zigcc, "find_zig", lambda: "zig")
+    monkeypatch.setattr(zigcc, "_exec", lambda command, temps=(): commands.append(command) or 0)
+    zigcc._compile("cc", ["-Werror", "-Wall", "-c", "a.c"])
+    monkeypatch.setenv("ZYNG_CC_NO_WERROR", "1")
+    zigcc._compile("cc", ["-Werror", "-Wall", "-c", "a.c"])
+    assert ["-Werror" in command for command in commands] == [True, False]

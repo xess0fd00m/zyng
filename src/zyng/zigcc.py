@@ -11,6 +11,8 @@ defers anything it doesn't always need.
 Environment:
     ZYNG_ZIG: path to the zig binary to use.
     ZYNG_TARGET: zig target triple, used when the command line has no ``-target``.
+    ZYNG_CC_NO_WERROR: ``1`` ignores ``-Werror``. Set for dependencies, whose
+        authors tested with other compilers, which warn about other things.
     ZYNG_CC_VERBOSE: ``1`` prints the final command to stderr.
 
 ``-Wl,--exclude-libs,ALL`` is dropped without a warning: uv-managed Pythons put
@@ -410,6 +412,8 @@ def _exec(command: List[str], temps: Sequence[str] = ()) -> int:
 
 def _compile(tool: str, argv: Sequence[str]) -> int:
     target = os.environ.get("ZYNG_TARGET") or None
+    if os.environ.get("ZYNG_CC_NO_WERROR") == "1":
+        argv = [arg for arg in argv if arg != "-Werror"]
     argv, response, temps, warnings = _translate_responses(argv)
     everything = [*argv, *response]
     if any(arg == "-print-multiarch" for arg, _ in _walk(everything)):

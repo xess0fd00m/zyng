@@ -87,6 +87,11 @@ if sys.platform == "linux":
     triple, wheel_tag, config_vars["EXT_SUFFIX"] = linux_target()
     target = " -target " + triple
     options["bdist_wheel"] = {"plat_name": wheel_tag}
+elif sys.platform == "darwin":
+    # Same reason: otherwise wheels only run on this machine's macOS or later.
+    oldest = os.environ.setdefault("MACOSX_DEPLOYMENT_TARGET", "11.0")
+    arch = {"arm64": "aarch64"}.get(platform.machine(), platform.machine())
+    target = " -target {}-macos.{}".format(arch, oldest)
 else:
     target = " -mcpu=baseline"
 

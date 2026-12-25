@@ -8,13 +8,20 @@ real processes.
 from __future__ import annotations
 
 import json
+import platform
+import shutil
 import subprocess
+import sys
 from pathlib import Path
-from typing import List, NamedTuple, Optional, Sequence
+from typing import List, NamedTuple, Optional, Sequence, Tuple
 
-from zyng import toolexe
+from zyng import gitdep, toolexe
+from zyng.project import Project
 
 CONAN = toolexe.resolve("conan")
+
+#: The clang inside current zig releases, as Conan's ``compiler.version``.
+CLANG_VERSION = "22"
 
 
 def _run(argv: Sequence[str], cwd: Optional[Path] = None) -> subprocess.CompletedProcess:
@@ -66,16 +73,71 @@ def _ensure_default_profile() -> None:
         _run([CONAN, "profile", "detect"])
 
 
+def _write_zig_profiles(project: Project, work_dir: Path) -> Tuple[Path, Path]:
+    """Write the (host, build) Conan profiles that build packages with zig and libc++.
+
+    The binaries on ConanCenter are built with gcc and libstdc++, whose C++
+    symbols never match zig's libc++: the extension links, then fails to
+    import. No binary there matches this profile, so ``--build=missing``
+    compiles the package (and its dependencies) with zig, for the same target
+    as the extension.
+    """
+    work_dir.mkdir(parents=True, exist_ok=True)
+    wrappers = gitdep.write_zig_wrappers(
+        project,
+        work_dir / "wrappers",
+        {"cc": "cc", "cxx": "c++", "ar": "ar", "ranlib": "ranlib"},
+        target=project.zig_target(),
+    )
+    arch = {"aarch64": "armv8"}.get(platform.machine(), platform.machine())
+    compilers = json.dumps({"c": str(wrappers["cc"]), "cpp": str(wrappers["cxx"])})
+    lines = [
+        "[settings]",
+        "os=Linux",
+        f"arch={arch}",
+        "build_type=Release",
+        "compiler=clang",
+        f"compiler.version={CLANG_VERSION}",
+        "compiler.libcxx=libc++",
+        "compiler.cppstd=17",
+        "[options]",
+        "*:shared=False",
+        "*:fPIC=True",
+        "[conf]",
+        f"tools.build:compiler_executables={compilers}",
+        "[buildenv]",
+        f"CC={wrappers['cc']}",
+        f"CXX={wrappers['cxx']}",
+        f"AR={wrappers['ar']}",
+        f"RANLIB={wrappers['ranlib']}",
+    ]
+    host, build = work_dir / "zig-host.profile", work_dir / "zig-build.profile"
+    build.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    if shutil.which("cmake") is None:
+        # Most recipes need CMake; ConanCenter has prebuilt ones.
+        lines.insert(lines.index("[buildenv]"), "tools.cmake.cmaketoolchain:generator=Ninja")
+        lines += ["[tool_requires]", "cmake/[>=3.25 <4]", "ninja/[>=1.11]"]
+    host.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return host, build
+
+
+def _merge_dirs(sources: Sequence[str], dest: Path) -> Optional[Path]:
+    """Copy the existing directories in ``sources`` into ``dest``; None if there are none."""
+    for source in sources:
+        if Path(source).is_dir():
+            shutil.copytree(source, dest, dirs_exist_ok=True)
+    return dest if dest.is_dir() else None
+
+
 class ConanPackage(NamedTuple):
     """Resolved include/lib output of a ``conan install`` for one package.
 
     Attributes:
-        include: Absolute path to the package's primary include directory, or
-            None if it declares none.
-        lib: Absolute path to the package's primary lib directory, or None if
-            it declares none (e.g. a header-only package).
-        libraries: Linker library names Conan reports for this package
-            (``cpp_info.libs``), e.g. ``["z"]`` for zlib.
+        include: Directory with the headers of the package and of everything
+            it depends on, or None if there are none.
+        lib: Same for the libraries, or None (e.g. a header-only package).
+        libraries: Linker names of all those libraries, dependents first,
+            e.g. ``["z"]`` for zlib.
     """
 
     include: Optional[Path]
@@ -83,49 +145,29 @@ class ConanPackage(NamedTuple):
     libraries: List[str]
 
 
-def install(ref: str, options: Sequence[str], deploy_dir: Path) -> ConanPackage:
-    """Install ``ref`` via Conan into ``deploy_dir`` and resolve its cpp_info.
+def install(
+    project: Project, ref: str, options: Sequence[str], deploy_dir: Path
+) -> ConanPackage:
+    """Install ``ref`` and its dependencies via Conan into ``deploy_dir``.
 
-    Uses Conan's built-in ``full_deploy`` deployer to vendor the package's
-    files under ``deploy_dir``, then reads back ``conan install``'s
-    ``--format=json`` graph output to resolve the deployed include/lib
-    directories and linker library names directly from the package's
-    ``cpp_info`` -- ``full_deploy`` rewrites those paths to point at the
-    deployed copy, so this needs no guessing about its folder-naming scheme
-    (which varies with profile settings such as build type/arch).
+    On Linux packages are built with zig (see :func:`_write_zig_profiles`);
+    elsewhere Conan's default profile is used.
+
+    The headers, libraries and linker names come from the ``cpp_info`` in
+    ``conan install --format=json``; the ``full_deploy`` deployer makes those
+    paths point into ``deploy_dir``.
 
     Args:
+        project: The project the package is for.
         ref: Conan package reference, e.g. ``"fmt/10.2.1"``.
         options: Package options, e.g. ``["shared=False"]``, passed as
             ``-o <name>/*:<option>``.
         deploy_dir: Directory ``conan install`` deploys into.
 
-    Returns:
-        The resolved include/lib directories and linker library names.
-
     Raises:
         RuntimeError: If conan isn't installed, the install fails, or its
             output doesn't contain the requested package.
-
-    Note:
-        Only the requested package's own ``cpp_info`` is resolved -- if ``ref``
-        transitively depends on other Conan packages, those aren't vendored
-        automatically and must be added with their own ``add-c --conan`` call.
-        A package with more than one ``includedirs``/``libdirs`` entry only
-        has its first entry reflected here, matching the single-directory
-        shape of ``[[tool.zyng.c-dependencies]]``.
-
-        Linker names are aggregated from *every* ``cpp_info`` entry, not just
-        ``root``: packages that model themselves with Conan components (e.g.
-        ``fmt``, whose actual ``libs``/``system_libs`` live under a component
-        key like ``_fmt`` rather than being duplicated onto ``root``) would
-        otherwise report an empty ``libraries`` list. Verified against a real
-        ``conan install --requires=fmt/10.2.1`` -- ``root.libs`` is null there,
-        while the ``_fmt`` component carries ``libs=["fmt"]`` and
-        ``system_libs=["m"]``.
     """
-    _ensure_default_profile()
-
     name = ref.split("/")[0]
     argv: List[str] = [
         CONAN,
@@ -136,40 +178,45 @@ def install(ref: str, options: Sequence[str], deploy_dir: Path) -> ConanPackage:
         "--build=missing",
         "--format=json",
     ]
+    if sys.platform == "linux":
+        host, build = _write_zig_profiles(project, deploy_dir)
+        argv += [f"-pr:h={host}", f"-pr:b={build}"]
+    else:
+        _ensure_default_profile()
     for option in options:
         argv += ["-o", f"{name}/*:{option}"]
 
     result = _run(argv)
     try:
-        graph = json.loads(result.stdout)["graph"]
+        nodes = json.loads(result.stdout)["graph"]["nodes"].values()
     except (json.JSONDecodeError, KeyError) as exc:
         raise RuntimeError(
             f"could not parse 'conan install --requires={ref}' JSON output"
         ) from exc
 
-    node = next((n for n in graph["nodes"].values() if n.get("name") == name), None)
-    if node is None:
+    if not any(n.get("name") == name for n in nodes):
         raise RuntimeError(
             f"'conan install --requires={ref}' did not report a package named "
             f"{name!r} in its dependency graph"
         )
 
-    cpp_info = node.get("cpp_info") or {}
-    root = cpp_info.get("root") or {}
-    include_dirs = root.get("includedirs") or []
-    lib_dirs = root.get("libdirs") or []
-
+    include_dirs: List[str] = []
+    lib_dirs: List[str] = []
     libraries: List[str] = []
-    for component in cpp_info.values():
-        for lib in (component or {}).get("libs") or []:
-            if lib not in libraries:
-                libraries.append(lib)
-        for lib in (component or {}).get("system_libs") or []:
-            if lib not in libraries:
-                libraries.append(lib)
+    for node in nodes:
+        # Build-context nodes are tools (cmake, ...), not something to link.
+        if node.get("context", "host") != "host":
+            continue
+        # Packages such as fmt list their libs on components, not on "root".
+        for component in (node.get("cpp_info") or {}).values():
+            component = component or {}
+            include_dirs += component.get("includedirs") or []
+            lib_dirs += component.get("libdirs") or []
+            libraries += component.get("libs") or []
+            libraries += component.get("system_libs") or []
 
     return ConanPackage(
-        include=Path(include_dirs[0]) if include_dirs else None,
-        lib=Path(lib_dirs[0]) if lib_dirs else None,
-        libraries=libraries,
+        include=_merge_dirs(list(dict.fromkeys(include_dirs)), deploy_dir / "merged" / "include"),
+        lib=_merge_dirs(list(dict.fromkeys(lib_dirs)), deploy_dir / "merged" / "lib"),
+        libraries=list(dict.fromkeys(libraries)),
     )

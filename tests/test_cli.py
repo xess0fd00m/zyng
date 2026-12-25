@@ -684,7 +684,7 @@ def test_add_c_conan_installs_and_registers_dependency(tmp_path, monkeypatch) ->
 
     calls = []
 
-    def fake_install(ref, options, deploy_dir):
+    def fake_install(project, ref, options, deploy_dir):
         calls.append((ref, list(options), deploy_dir))
         return package
 
@@ -714,7 +714,7 @@ def test_add_c_conan_header_only_package(tmp_path, monkeypatch) -> None:
     _make_project(tmp_path)
     monkeypatch.chdir(tmp_path)
     package = _fake_conan_install(tmp_path, name="headeronly", with_lib=False)
-    monkeypatch.setattr(conan, "install", lambda ref, options, deploy_dir: package)
+    monkeypatch.setattr(conan, "install", lambda project, ref, options, deploy_dir: package)
 
     result = runner.invoke(app, ["add-c", "headeronly", "--conan", "headeronly/1.0"])
     assert result.exit_code == 0, result.output
@@ -732,7 +732,7 @@ def test_add_c_conan_library_override(tmp_path, monkeypatch) -> None:
     _make_project(tmp_path)
     monkeypatch.chdir(tmp_path)
     package = _fake_conan_install(tmp_path, name="zlib")
-    monkeypatch.setattr(conan, "install", lambda ref, options, deploy_dir: package)
+    monkeypatch.setattr(conan, "install", lambda project, ref, options, deploy_dir: package)
 
     result = runner.invoke(
         app, ["add-c", "zlib", "--conan", "zlib/1.3.1", "--library", "z_custom"]
@@ -782,7 +782,7 @@ def test_add_c_bare_name_is_conan_shorthand(tmp_path, monkeypatch) -> None:
 
     calls = []
 
-    def fake_install(ref, options, deploy_dir):
+    def fake_install(project, ref, options, deploy_dir):
         calls.append((ref, list(options)))
         return package
 
@@ -803,7 +803,7 @@ def test_add_c_bare_name_conan_shorthand_with_name_override(tmp_path, monkeypatc
     _make_project(tmp_path)
     monkeypatch.chdir(tmp_path)
     package = _fake_conan_install(tmp_path, name="fmt")
-    monkeypatch.setattr(conan, "install", lambda ref, options, deploy_dir: package)
+    monkeypatch.setattr(conan, "install", lambda project, ref, options, deploy_dir: package)
 
     result = runner.invoke(app, ["add-c", "fmt/10.2.1", "--name", "myfmt"])
     assert result.exit_code == 0, result.output
@@ -921,7 +921,7 @@ def test_add_c_conan_infers_name_from_ref(tmp_path, monkeypatch) -> None:
     _make_project(tmp_path)
     monkeypatch.chdir(tmp_path)
     package = _fake_conan_install(tmp_path, name="fmt")
-    monkeypatch.setattr(conan, "install", lambda ref, options, deploy_dir: package)
+    monkeypatch.setattr(conan, "install", lambda project, ref, options, deploy_dir: package)
 
     result = runner.invoke(app, ["add-c", "--conan", "fmt/10.2.1"])
     assert result.exit_code == 0, result.output

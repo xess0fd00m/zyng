@@ -8,6 +8,7 @@ for ``plain``, an ``install_dir`` with the same for ``cmake``).
 
 from __future__ import annotations
 
+import shlex
 import subprocess
 import sys
 from pathlib import Path
@@ -202,7 +203,8 @@ def test_fetch_and_build_cmake_wrapper_scripts_use_vendored_uv_run(
     assert wrapper.is_file()
     content = wrapper.read_text()
     assert "export ZYNG_ZIG=/fake/zig" in content
-    assert "export ZYNG_TARGET=''" in content
+    # Never the bare host: that would leak its CPU and glibc into the wheel.
+    assert f"export ZYNG_TARGET={shlex.quote(project.zig_target() or '')}" in content
     assert f"{sys.executable} -m zyng.zigcc cc" in content
     # ar doesn't go through the shim: it runs the vendored ziglang directly.
     ar = (tmp_path / "clone-zig-wrappers" / "zigar").read_text()

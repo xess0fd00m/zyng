@@ -397,7 +397,7 @@ def add_c(
     if conan_ref is not None:
         with tempfile.TemporaryDirectory(prefix="zyng-conan-") as deploy_dir:
             try:
-                package = conan.install(conan_ref, conan_option, Path(deploy_dir))
+                package = conan.install(project, conan_ref, conan_option, Path(deploy_dir))
             except RuntimeError as exc:
                 err_console.print(f"[bold red]Error installing Conan package:[/] {escape(str(exc))}")
                 raise typer.Exit(1)

@@ -159,7 +159,7 @@ def _write_wrapper_script(
     return dest
 
 
-def _write_zig_wrappers(
+def write_zig_wrappers(
     project: Project, wrappers_dir: Path, tools: Dict[str, str], target: Optional[str] = None
 ) -> Dict[str, Path]:
     """Write one wrapper script per ``{key: zig-subcommand}`` in ``tools``.
@@ -268,8 +268,10 @@ def _build_cmake(
     # -target only applies to the compilers -- zig ar just packs already-compiled
     # objects into an archive and doesn't accept (or need) a target triple.
     wrappers_dir = clone_dir.parent / f"{clone_dir.name}-zig-wrappers"
-    wrappers = _write_zig_wrappers(project, wrappers_dir, {"cc": "cc", "cxx": "c++"}, target=target)
-    wrappers.update(_write_zig_wrappers(project, wrappers_dir, {"ar": "ar"}))
+    wrappers = write_zig_wrappers(
+        project, wrappers_dir, {"cc": "cc", "cxx": "c++"}, target=project.zig_target(target)
+    )
+    wrappers.update(write_zig_wrappers(project, wrappers_dir, {"ar": "ar"}))
 
     build_dir = clone_dir.parent / f"{clone_dir.name}-build"
     cmake_args = [
@@ -359,8 +361,10 @@ def _build_configure(
     # -target only applies to the compilers -- zig ar/ranlib just operate on
     # already-compiled objects and don't accept (or need) a target triple.
     wrappers_dir = clone_dir.parent / f"{clone_dir.name}-zig-wrappers"
-    wrappers = _write_zig_wrappers(project, wrappers_dir, {"cc": "cc", "cxx": "c++"}, target=target)
-    wrappers.update(_write_zig_wrappers(project, wrappers_dir, {"ar": "ar", "ranlib": "ranlib"}))
+    wrappers = write_zig_wrappers(
+        project, wrappers_dir, {"cc": "cc", "cxx": "c++"}, target=project.zig_target(target)
+    )
+    wrappers.update(write_zig_wrappers(project, wrappers_dir, {"ar": "ar", "ranlib": "ranlib"}))
 
     configure_args = [
         str(configure),

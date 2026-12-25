@@ -16,6 +16,7 @@ The tool itself ships no compiled code.
 | `conan.py`    | Thin `conan ...` wrapper for `add-c`'s default (Conan) backend. `conan` is a hard `[project.dependencies]` entry, always installed alongside `zyng`. Own subprocess choke point `_run(argv, cwd)`, resolving a package's include/lib dirs and linker library names from `conan install --format=json`'s graph output. |
 | `gitdep.py`   | `add-c --git` backend: clone a repo, build it with zig via generated CMake or Autotools compiler-wrapper scripts (or skip the build for `--build plain`). Own subprocess choke point `_run(argv, cwd)`. |
 | `stubgen.py`  | `add-c`'s automatic (and standalone `zyng gen-stubs`) `.pxd` generation from vendored C headers, via the `autopxd2` CLI. `autopxd2` is a hard `[project.dependencies]` entry, always installed alongside `zyng`. Own subprocess choke point `_run(argv)`. |
+| `zigcc.py`    | `zig cc`/`c++` as a drop-in compiler (`zyng-cc` & co.): translates rejected flags, then execs zig. Stdlib only; see "The drop-in compiler shim". |
 | `toolexe.py`  | Resolves a hard dependency's console script (`conan`, `autopxd`) as a sibling of `sys.executable` instead of trusting PATH -- see "Resolving hard-dependency executables" below. |
 | `templates/`  | Real Jinja2 templates for generated projects (the developer-facing contract).  |
 
@@ -174,6 +175,17 @@ differently:
   delegating every hook to `setuptools.build_meta` -- so `uv build` compiles
   through zig with no `zyng`-specific command needed.
 
+## The drop-in compiler shim (`zigcc.py`)
+
+`translate(argv, tool)` is a pure function: it rewrites or drops the flags `zig cc` rejects, then
+prepends defaults (`-mcpu=baseline` when no CPU or target is chosen, `-fno-sanitize=undefined`
+when no `-fsanitize=` is given). Linker arguments are filtered as one stream across `-Wl,` and
+`-Xlinker`, because an option and its value may arrive separately. The process around it handles
+the environment (`ZYNG_TARGET`), `@file` response files (replaced by a translated temp file only
+if needed), `-print-multiarch`, and finding zig. It runs once per compiled file, so it imports
+only the standard library. `gitdep`'s compiler wrappers go through it; `builder.zig_env` still
+calls `python -m ziglang cc` directly.
+
 ## Resolving hard-dependency executables (`toolexe.py`)
 
 A hard `[project.dependencies]` entry that ships its own console script (e.g.
@@ -240,11 +252,11 @@ zyng add-c [NAME] --git URL [--rev REV] [--build cmake|configure|plain] [--targe
          --build cmake: fails fast if there's no CMakeLists.txt
            (suggests --build configure/plain instead of a raw CMake error),
            else generates zigcc/zigcxx wrapper scripts for the compilers (POSIX
-           shell `exec <ziglang_python invocation> -m ziglang <tool> [-target
-           TRIPLE] "$@"` on Linux/macOS; a `.bat` file with `%*`/`%errorlevel%`
+           shell setting ZYNG_ZIG/ZYNG_TARGET then `exec <sys.executable> -m
+           zyng.zigcc <tool> "$@"` on Linux/macOS; a `.bat` file with `%*`
            on Windows -- CMAKE_<LANG>_COMPILER must be a single executable,
            hence the wrapper either way) plus a separate zigar wrapper *without*
-           `-target` (zig ar packs already-compiled objects and doesn't accept
+           a target (zig ar packs already-compiled objects and doesn't accept
            a target triple), then `cmake -S -B -DCMAKE_C_COMPILER=...
            -DCMAKE_AR=...` (plus `-DCMAKE_SYSTEM_NAME=`/`-DCMAKE_SYSTEM_PROCESSOR=`
            when `--target` is given, so CMake treats it as a genuine
@@ -301,9 +313,10 @@ with their own `add-c --conan` call; see `conan.install`'s docstring.
 The git backend's zig wrapper scripts resolve the same shared-vs-vendored
 `ziglang` as the rest of zyng via `builder.ziglang_python(project.vendor_zig)`:
 a vendored project's bare `"python"` only resolves inside `uv run` (it needs
-that project's own venv), so the wrapper wraps it in `uv run --project <root>
---no-sync python -m ziglang <tool>`; the shared case already resolves to an
-absolute interpreter path, embedded directly.
+that project's own venv), so it is run as `uv run --project <root>
+--no-sync python`. The `ar`/`ranlib` wrappers embed that invocation (`-m
+ziglang <tool>`); for the compiler wrappers it is run once, at generation time,
+to find the zig binary they hand to `zyng.zigcc` as `ZYNG_ZIG`.
 
 `--build cmake` works natively on Windows (`.bat` wrapper + forced `Ninja`
 generator, see above); `--build configure` doesn't and says so up front rather
@@ -357,9 +370,9 @@ library into a cross-compiled extension fails with a mismatched object format.
 specifically (Conan cross-compilation would need a real Conan cross-build
 profile, a materially bigger design piece, and remains host-only):
 
-- The triple is baked directly into the generated **compiler** wrapper
-  scripts (`zigcc`/`zigcxx`) as a fixed `-target <triple>` argument ahead of
-  the passed-through args -- every invocation the build system makes through
+- The triple is set as `ZYNG_TARGET` inside the generated **compiler** wrapper
+  scripts (`zigcc`/`zigcxx`), which `zyng.zigcc` turns into `-target <triple>`
+  when the build system passes none -- every invocation the build system makes through
   them cross-compiles automatically, with no per-build-system flag needed for
   that part. The **archiver** wrappers (`zigar`/`zigranlib`) are written
   separately, without the target -- `zig ar` operates on already-compiled

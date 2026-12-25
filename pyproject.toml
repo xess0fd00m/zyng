@@ -26,6 +26,10 @@ dependencies = [
 
 [project.scripts]
 zyng = "zyng.cli:app"
+zyng-cc = "zyng.zigcc:cc"
+"zyng-c++" = "zyng.zigcc:cxx"
+zyng-ar = "zyng.zigcc:ar"
+zyng-ranlib = "zyng.zigcc:ranlib"
 
 [project.urls]
 Homepage = "https://github.com/xess0fd00m/zyng"

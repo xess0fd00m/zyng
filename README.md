@@ -162,6 +162,28 @@ zyng build --target aarch64-linux-gnu
 
 The triple is appended as `-target <triple>` to the zig `CC`, `CXX`, and `LDSHARED` invocations.
 
+## Using zig as a drop-in cc
+
+`zig cc` rejects flags that real builds pass (distro `CFLAGS` with `-flto=auto`, the
+`-Wl,--exclude-libs,ALL` of uv-managed Pythons, ...). zyng ships wrappers that translate them:
+
+```
+CC=zyng-cc CXX=zyng-c++ AR=zyng-ar RANLIB=zyng-ranlib <your build command>
+```
+
+Unlike plain `zig cc`, they build for a baseline CPU unless you pass `-march`/`-mcpu`/`-target`,
+and don't add undefined-behaviour traps unless you ask with `-fsanitize=`.
+
+| Variable | Effect |
+|---|---|
+| `ZYNG_TARGET` | zig target triple, used when the command has no `-target` |
+| `ZYNG_ZIG` | path to the zig binary (default: the `ziglang` package, then `uv tool install ziglang`) |
+| `ZYNG_CC_VERBOSE=1` | print the final zig command |
+
+**OpenMP is not supported out of the box:** zig ships no `omp.h`, `libomp` or `libgomp`. The flags
+are passed on unchanged, so you get an error rather than a silently serial program. A `-shared`
+link with `-fopenmp` can even succeed and then fail when the library is loaded.
+
 ## C/C++ dependencies
 
 `zyng add-c` vendors a C/C++ dependency into `include/<name>`/`lib/<name>` and registers it in
@@ -243,7 +265,7 @@ zyng add-c --git https://github.com/example/mylib --target aarch64-linux-gnu
 zyng build --target aarch64-linux-gnu
 ```
 
-The triple is baked into the generated compiler wrapper scripts as a fixed `-target` argument (so
+The triple is baked into the generated compiler wrapper scripts as `ZYNG_TARGET` (so
 every compile/link the build system runs cross-compiles automatically — the archiver wrappers don't
 get it, since `zig ar` operates on already-compiled objects and doesn't take a target). The `cmake`
 recipe also sets `CMAKE_SYSTEM_NAME`/`CMAKE_SYSTEM_PROCESSOR` so CMake treats it as a genuine

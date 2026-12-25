@@ -249,7 +249,11 @@ def clone(url: str, rev: Optional[str], dest: Path) -> None:
 
 
 def _build_cmake(
-    project: Project, clone_dir: Path, install_dir: Path, target: Optional[str] = None
+    project: Project,
+    clone_dir: Path,
+    install_dir: Path,
+    target: Optional[str] = None,
+    options: Sequence[str] = (),
 ) -> None:
     """Configure/build/install ``clone_dir`` with CMake, compiled with zig.
 
@@ -289,6 +293,7 @@ def _build_cmake(
         "-DCMAKE_POLICY_VERSION_MINIMUM=3.5",
         "-DBUILD_SHARED_LIBS=OFF",
         "-DBUILD_TESTING=OFF",
+        *(f"-D{option}" for option in options),
     ]
     if target:
         # Puts CMake in proper cross-compiling mode (CMAKE_CROSSCOMPILING=TRUE),
@@ -404,6 +409,7 @@ def fetch_and_build(
     clone_dir: Path,
     install_dir: Path,
     target: Optional[str] = None,
+    cmake_options: Sequence[str] = (),
 ) -> GitDependency:
     """Clone ``url``, optionally build it with zig, and resolve include/lib dirs.
 
@@ -428,6 +434,7 @@ def fetch_and_build(
             recipe) or ``--host=`` (configure recipe, via a small zig-triple
             -> GNU-triple table). Meaningless with ``"plain"`` (nothing gets
             compiled) -- rejected as an error rather than silently ignored.
+        cmake_options: CMake variables to set, as ``NAME=VALUE``.
 
     Returns:
         The resolved include/lib directories (None for either that isn't
@@ -457,6 +464,9 @@ def fetch_and_build(
         build_recipe = _detect_build_recipe(clone_dir)
         _reject_configure_on_windows(build_recipe)
 
+    if cmake_options and build_recipe != "cmake":
+        raise RuntimeError(f"--cmake-option only applies to CMake projects, not {build_recipe!r}.")
+
     if build_recipe == "plain":
         if target is not None:
             raise RuntimeError(
@@ -473,7 +483,7 @@ def fetch_and_build(
     if build_recipe == "configure":
         _build_configure(project, clone_dir, install_dir, target=target)
     else:
-        _build_cmake(project, clone_dir, install_dir, target=target)
+        _build_cmake(project, clone_dir, install_dir, target=target, options=cmake_options)
 
     include, lib = _resolve_install_dirs(install_dir)
     return GitDependency(include=include, lib=lib, build_recipe=build_recipe)

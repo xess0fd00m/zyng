@@ -177,6 +177,7 @@ def go(int x):
     check_wheel(project, 'import demo._core as c; assert c.go(4) == b"v=4"')
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="its libjpeg needs Autotools")
 def test_conan_library_with_many_dependencies(tmp_path: Path) -> None:
     # Autotools and CMake builds, and libraries that several others share.
     pyx = """\
@@ -206,6 +207,8 @@ def test_git_library(tmp_path: Path) -> None:
             "v1.7.18",
             "--name",
             "cjson",
+            "--cmake-option",
+            "ENABLE_CJSON_TEST=OFF",
             cwd=project,
         )
     )

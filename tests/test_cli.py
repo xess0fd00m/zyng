@@ -1141,7 +1141,7 @@ def test_add_c_git_builds_and_registers_dependency(tmp_path, monkeypatch) -> Non
 
     calls = []
 
-    def fake_fetch_and_build(project, url, rev, build, clone_dir, install_dir, target=None):
+    def fake_fetch_and_build(project, url, rev, build, clone_dir, install_dir, target=None, cmake_options=()):
         calls.append((url, rev, build))
         return result
 
@@ -1236,7 +1236,7 @@ def test_add_c_git_plain_build_recipe(tmp_path, monkeypatch) -> None:
     monkeypatch.chdir(tmp_path)
     result = _fake_git_result(tmp_path, name="headeronly", with_lib=False, build_recipe="plain")
 
-    def fake_fetch_and_build(project, url, rev, build, clone_dir, install_dir, target=None):
+    def fake_fetch_and_build(project, url, rev, build, clone_dir, install_dir, target=None, cmake_options=()):
         assert build == "plain"
         return result
 
@@ -1259,7 +1259,7 @@ def test_add_c_git_target_passed_through_and_note_printed(tmp_path, monkeypatch)
 
     calls = []
 
-    def fake_fetch_and_build(project, url, rev, build, clone_dir, install_dir, target=None):
+    def fake_fetch_and_build(project, url, rev, build, clone_dir, install_dir, target=None, cmake_options=()):
         calls.append(target)
         return result
 
@@ -1352,7 +1352,7 @@ def test_add_c_git_build_failure_reports_error(tmp_path, monkeypatch) -> None:
     _make_project(tmp_path)
     monkeypatch.chdir(tmp_path)
 
-    def boom(project, url, rev, build, clone_dir, install_dir, target=None):
+    def boom(project, url, rev, build, clone_dir, install_dir, target=None, cmake_options=()):
         raise RuntimeError("git clone failed")
 
     monkeypatch.setattr(gitdep, "fetch_and_build", boom)
@@ -1419,3 +1419,26 @@ def test_remove_c_not_found_errors(tmp_path, monkeypatch) -> None:
     monkeypatch.chdir(tmp_path)
     result = runner.invoke(app, ["remove-c", "nonexistent"])
     assert result.exit_code != 0
+
+
+def test_add_c_cmake_options_are_passed_and_recorded(tmp_path, monkeypatch) -> None:
+    _make_project(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "built").mkdir()
+    seen = {}
+
+    def fake(*args, **kwargs):
+        seen.update(kwargs)
+        return gitdep.GitDependency(include=tmp_path / "built", lib=None, build_recipe="cmake")
+
+    monkeypatch.setattr(gitdep, "fetch_and_build", fake)
+    monkeypatch.setattr(stubgen, "generate", lambda *a, **k: tmp_path / "x.pxd")
+    args = ["add-c", "--git", "https://example.com/mylib", "--cmake-option", "TESTS=OFF"]
+    result = runner.invoke(app, args)
+    assert result.exit_code == 0, result.output
+    assert seen["cmake_options"] == ["TESTS=OFF"]
+    assert Project.load(tmp_path).c_dependencies[0].source.options == ["TESTS=OFF"]
+
+    result = runner.invoke(app, ["add-c", "zlib/1.3.1", "--cmake-option", "TESTS=OFF"])
+    assert result.exit_code == 1
+    assert "only applies with --git" in result.output

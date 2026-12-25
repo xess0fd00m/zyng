@@ -547,6 +547,11 @@ def add_c(
         "--rev",
         help="Branch/tag/commit to check out (only with --git). Defaults to the repo's default branch.",
     ),
+    cmake_option: List[str] = typer.Option(
+        [],
+        "--cmake-option",
+        help="CMake variable to set, e.g. 'BUILD_TESTS=OFF' (repeatable). Only valid with --git.",
+    ),
     git_build: Optional[str] = typer.Option(
         None,
         "--build",
@@ -610,6 +615,9 @@ def add_c(
         raise typer.Exit(1)
     if git_url is None and git_rev is not None:
         err_console.print("[bold red]Error:[/] --rev only applies with --git.")
+        raise typer.Exit(1)
+    if git_url is None and cmake_option:
+        err_console.print("[bold red]Error:[/] --cmake-option only applies with --git.")
         raise typer.Exit(1)
     if git_url is None and git_build is not None:
         err_console.print("[bold red]Error:[/] --build only applies with --git.")
@@ -692,6 +700,7 @@ def add_c(
                     scratch_path / "src",
                     scratch_path / "install",
                     target=git_target,
+                    cmake_options=cmake_option,
                 )
             except RuntimeError as exc:
                 err_console.print(f"[bold red]Error building git dependency:[/] {escape(str(exc))}")
@@ -741,7 +750,13 @@ def add_c(
             else:
                 advice = "'zyng build' only cross-builds for Linux, so build the wheel on that OS."
             console.print(f"[yellow]note:[/] built for target '{git_target}' -- {advice}")
-        source = CDependencySource(kind="git", url=git_url, rev=git_rev, build=result.build_recipe)
+        source = CDependencySource(
+            kind="git",
+            url=git_url,
+            rev=git_rev,
+            build=result.build_recipe,
+            options=list(cmake_option),
+        )
 
     else:
         has_lib = lib is not None

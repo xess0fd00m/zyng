@@ -717,5 +717,6 @@ def test_cmake_step_accepts_projects_older_than_cmake_4_allows(tmp_path: Path, m
     clone = tmp_path / "clone"
     clone.mkdir()
     (clone / "CMakeLists.txt").touch()
-    gitdep._build_cmake(_project(tmp_path), clone, tmp_path / "install")
+    gitdep._build_cmake(_project(tmp_path), clone, tmp_path / "install", options=["TESTS=OFF"])
     assert "-DCMAKE_POLICY_VERSION_MINIMUM=3.5" in calls[0]
+    assert "-DTESTS=OFF" in calls[0]

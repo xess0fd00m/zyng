@@ -121,6 +121,7 @@ Decisions, each one the fix for a failure that was reproduced:
 - **Always an explicit target** (`x86_64-linux-gnu.2.28`). A bare `zig cc` compiles for the build
   machine's CPU and glibc, giving wheels that crash or fail to load elsewhere. The wheel gets the
   matching `manylinux`/`musllinux` tag, and `builder.audit_wheel()` verifies that claim.
+- **macOS 11.0 as the minimum**, unless `MACOSX_DEPLOYMENT_TARGET` says otherwise, for the same reason.
 - **Python's own flags are blanked.** They are often gcc-only (`-flto=auto`), and setuptools appends to
   them instead of replacing them.
 - **`compiler = unix` everywhere.** On Windows setuptools would otherwise look for MSVC and ignore `CC`.
@@ -265,10 +266,11 @@ populated `include/<name>`/`lib/<name>`. `source` only matters to `add-c`
 itself (and future re-fetch/lockfile tooling) -- once a dependency is vendored,
 Conan-, git-, and local-sourced entries look identical to the build.
 
-The Conan backend vendors the package and everything it depends on. On Linux it
-passes a generated profile (`conan._write_zig_profiles`) that builds with the
-`zigcc.py` shim and libc++: ConanCenter's binaries use libstdc++, so C++ packages
-would link and then fail at import. Elsewhere Conan's default profile is used.
+The Conan backend vendors the package and everything it depends on. On Linux and
+Windows it passes generated profiles (`conan._write_zig_profiles`) that build with
+the `zigcc.py` shim and libc++: ConanCenter's binaries use libstdc++ or MSVC, which
+zig's output cannot be combined with. macOS already uses libc++, so Conan's default
+profile works there.
 
 The git backend's zig wrapper scripts resolve the same shared-vs-vendored
 `ziglang` as the rest of zyng via `builder.ziglang_python(project.vendor_zig)`:
@@ -283,11 +285,8 @@ generator, see above); `--build configure` doesn't and says so up front rather
 than failing confusingly partway through -- GNU Autotools (autoreconf/
 configure/make) isn't a native Windows toolchain, and shimming that
 realistically means depending on MSYS2 or WSL, which undercuts zig's
-zero-system-toolchain pitch. Only hermetic unit tests exercise the Windows
-`cmake` path (wrapper-script content, cmake args, forced generator) -- there's
-no Windows host in this project's dev/CI loop to run it against for real; the
-cross-compile path (see below), by contrast, *is* verified for real, since it
-runs entirely on a Linux/macOS host.
+zero-system-toolchain pitch. CI vendors and imports real
+libraries on Windows, macOS and Linux (`tests/integration`).
 
 `--library` still has to be supplied (or defaults to `<name>`, same heuristic
 as the local-directory path) for the git backend -- unlike Conan, neither a

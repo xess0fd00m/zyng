@@ -55,7 +55,8 @@ class CDependencySource:
     Attributes:
         kind: ``"conan"`` or ``"git"``.
         ref: Conan package reference, e.g. ``"fmt/10.2.1"`` (``kind == "conan"``).
-        options: Conan package options, e.g. ``["shared=False"]`` (``kind == "conan"``).
+        options: Conan package options, e.g. ``["shared=False"]``, or CMake variables
+            (``kind == "git"``).
         url: Git remote URL (``kind == "git"``).
         rev: Git ref/tag/commit to check out (``kind == "git"``).
         build: Git build recipe, e.g. ``"cmake"`` or ``"plain"`` (``kind == "git"``).

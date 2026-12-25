@@ -10,9 +10,9 @@ wheel, and builds and publishes its wheels.
 ## Why zyng
 
 - **No system compiler.** zig comes from the `ziglang` Python wheel and compiles everything: your
-  extension, Conan packages (on Linux) and git dependencies. One copy is shared by all projects.
-- **Wheels you can publish.** Linux wheels target a baseline CPU and glibc 2.28, are tagged
-  `manylinux`/`musllinux`, and are checked with `auditwheel` before they reach `dist/`.
+  extension, git dependencies and, except on macOS, Conan packages. One copy is shared by all projects.
+- **Wheels you can publish.** They run on any CPU of their architecture, on glibc 2.28+ or macOS
+  11+. Linux wheels are checked with `auditwheel` before they reach `dist/`.
 - **Little boilerplate.** A project is a `pyproject.toml`, one `setup.py` you don't need to edit,
   and your code. Every `.pyx` is found and compiled automatically.
 - **C/C++ libraries in one command.** `zyng add-c fmt/10.2.1` fetches, builds and wires up a
@@ -58,7 +58,7 @@ The command is `zyng ...`, not `uv zyng ...`: uv has no plugin commands.
 | `zyng build` | Build an optimised wheel and the sdist into `dist/`. | `--python 3.13` (repeatable), `--target`, `--no-sdist`, `--debug` |
 | `zyng publish` | Upload the current version from `dist/` with `uv publish`. | `--dry-run`, `--index`, `--publish-url`, `--yes` |
 | `zyng add <pkgs...>` / `remove` | Add or remove Python dependencies. `add numpy` also enables `cimport numpy`. | `--dev` |
-| `zyng add-c [ref]` | Add a C/C++ library, see [below](#cc-dependencies). | `--git`, `--include`, `--lib`, `--library`, `--name`, `--force` |
+| `zyng add-c [ref]` | Add a C/C++ library, see [below](#cc-dependencies). | `--git`, `--cmake-option`, `--conan-option`, `--include`, `--lib`, `--library`, `--name`, `--force` |
 | `zyng remove-c <name>` | Remove a C/C++ library and its files. | `--keep-files` |
 | `zyng gen-stubs <name>` | Regenerate a library's `.pxd`. | `--header` |
 | `zyng clean` | Remove build artefacts. | |
@@ -114,7 +114,11 @@ zyng build --target aarch64-linux-gnu
 
 On Linux you can build x86_64 and aarch64 Linux wheels from either. The result is checked by
 `auditwheel` but cannot be run on your machine, so test it on the real thing. Windows and macOS wheels
-must be built on those systems, because they need that platform's Python headers.
+must be built on those systems, because they need that platform's Python headers. A project with
+`add-c` libraries cannot be cross-built, because those are compiled for your machine.
+
+For the same reason, an sdist with `add-c` libraries only installs on the platform it was made on.
+Publish wheels for every platform you support.
 
 ## Using zig as a drop-in cc
 
@@ -166,9 +170,11 @@ Names are inferred as `fmt`/`zlib` here. Conan's own `cpp_info` for the package 
 library names automatically; pass `--library` to override them. Libraries the package depends on are
 vendored with it.
 
-On Linux, Conan compiles packages with zig instead of downloading ConanCenter's binaries: those use
-gcc's C++ library, and an extension linked with them would fail to import. The first `add-c` of a
-package is therefore slower; Conan caches the result.
+On Linux and Windows, Conan compiles packages with zig instead of downloading ConanCenter's binaries,
+which were built with another compiler and C++ library and do not work with zig's. The first `add-c`
+of a package is therefore slower; Conan caches the result. On macOS Conan uses Apple's clang, so there
+you need the Xcode command line tools. On Windows, packages that build with Autotools (such as
+`libjpeg`) fail.
 
 **A local directory** you already have headers (and optionally a prebuilt library) in:
 
@@ -207,6 +213,9 @@ plus a generic suggestion: build it manually outside zyng and vendor the result 
 recipe tries to diagnose case by case. `--build plain` skips the build step entirely and expects the
 repo to already ship `include/`/`lib/` at its root (e.g. a header-only library). `--rev` checks out a
 branch/tag/commit; omit it for the repo's default branch.
+
+Set a library's CMake variables with `--cmake-option`, for instance to skip its tests:
+`zyng add-c --git https://github.com/DaveGamble/cJSON --cmake-option ENABLE_CJSON_TEST=OFF`.
 
 **Windows:** `--build cmake` works natively (a generated `.bat` wrapper instead of a POSIX shell
 script, and CMake's generator forced to `Ninja` since zig cc/ar don't speak the default generator's

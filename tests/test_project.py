@@ -181,3 +181,15 @@ def test_project_load_discovers_modules_in_subpackages(tmp_path: Path) -> None:
     project = Project.load(tmp_path)
     assert project.modules == ["_core", "sub._extra"]
     assert all(path.is_file() for path in project.module_sources())
+
+
+def test_zig_target_pins_glibc_and_leaves_other_targets_alone(monkeypatch) -> None:
+    project = Project(root=Path("/p"), package="p", glibc="2.17")
+    monkeypatch.setattr("sys.platform", "linux")
+    monkeypatch.setattr("platform.machine", lambda: "x86_64")
+    monkeypatch.setattr("sysconfig.get_config_var", lambda name: ".cpython-312-x86_64-linux-gnu.so")
+    assert project.zig_target() == "x86_64-linux-gnu.2.17"
+    assert project.zig_target("aarch64-linux-gnu") == "aarch64-linux-gnu.2.17"
+    assert project.zig_target("x86_64-windows-gnu") == "x86_64-windows-gnu"
+    monkeypatch.setattr("sys.platform", "darwin")
+    assert project.zig_target() is None

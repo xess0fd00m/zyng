@@ -421,6 +421,25 @@ def test_publish_without_files_says_to_build(tmp_path, monkeypatch, recorder, st
     assert recorder == []
 
 
+def test_publish_refuses_files_older_than_the_sources(tmp_path, monkeypatch, recorder) -> None:
+    _make_project(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    _dist(tmp_path, WHEEL, SDIST)
+    later = (tmp_path / "dist" / WHEEL).stat().st_mtime + 10
+    # An in-place build after 'zyng build' is not a source change ...
+    extension = tmp_path / "src/demo/_core.so"
+    extension.touch()
+    os.utime(extension, (later, later))
+    assert runner.invoke(app, ["publish", "--dry-run"]).exit_code == 0
+    # ... an edit is.
+    os.utime(tmp_path / "src/demo/_core.pyx", (later, later))
+    recorder.clear()
+    result = runner.invoke(app, ["publish", "--yes"])
+    assert result.exit_code == 1
+    assert "_core.pyx changed" in result.output
+    assert _published(recorder) == []
+
+
 def test_publish_refuses_bare_linux_wheels(tmp_path, monkeypatch, recorder) -> None:
     _make_project(tmp_path)
     monkeypatch.chdir(tmp_path)
@@ -459,11 +478,11 @@ def test_publish_shows_the_url_configured_for_uv(tmp_path, monkeypatch, recorder
     _make_project(tmp_path)
     monkeypatch.chdir(tmp_path)
     monkeypatch.delenv("UV_PUBLISH_URL", raising=False)
-    _dist(tmp_path, SDIST)
     pyproject = tmp_path / "pyproject.toml"
     doc = tomlkit.parse(pyproject.read_text(encoding="utf-8"))
     doc["tool"]["uv"]["publish-url"] = "https://example.invalid/upload/"
     pyproject.write_text(tomlkit.dumps(doc), encoding="utf-8")
+    _dist(tmp_path, SDIST)
     result = runner.invoke(app, ["publish", "--dry-run"])
     assert result.exit_code == 0, result.output
     assert "https://example.invalid/upload/" in result.output
@@ -955,7 +974,7 @@ def test_add_c_conan_installs_and_registers_dependency(tmp_path, monkeypatch) ->
 
     calls = []
 
-    def fake_install(ref, options, deploy_dir):
+    def fake_install(project, ref, options, deploy_dir):
         calls.append((ref, list(options), deploy_dir))
         return package
 
@@ -985,7 +1004,7 @@ def test_add_c_conan_header_only_package(tmp_path, monkeypatch) -> None:
     _make_project(tmp_path)
     monkeypatch.chdir(tmp_path)
     package = _fake_conan_install(tmp_path, name="headeronly", with_lib=False)
-    monkeypatch.setattr(conan, "install", lambda ref, options, deploy_dir: package)
+    monkeypatch.setattr(conan, "install", lambda project, ref, options, deploy_dir: package)
 
     result = runner.invoke(app, ["add-c", "headeronly", "--conan", "headeronly/1.0"])
     assert result.exit_code == 0, result.output
@@ -1003,7 +1022,7 @@ def test_add_c_conan_library_override(tmp_path, monkeypatch) -> None:
     _make_project(tmp_path)
     monkeypatch.chdir(tmp_path)
     package = _fake_conan_install(tmp_path, name="zlib")
-    monkeypatch.setattr(conan, "install", lambda ref, options, deploy_dir: package)
+    monkeypatch.setattr(conan, "install", lambda project, ref, options, deploy_dir: package)
 
     result = runner.invoke(
         app, ["add-c", "zlib", "--conan", "zlib/1.3.1", "--library", "z_custom"]
@@ -1053,7 +1072,7 @@ def test_add_c_bare_name_is_conan_shorthand(tmp_path, monkeypatch) -> None:
 
     calls = []
 
-    def fake_install(ref, options, deploy_dir):
+    def fake_install(project, ref, options, deploy_dir):
         calls.append((ref, list(options)))
         return package
 
@@ -1074,7 +1093,7 @@ def test_add_c_bare_name_conan_shorthand_with_name_override(tmp_path, monkeypatc
     _make_project(tmp_path)
     monkeypatch.chdir(tmp_path)
     package = _fake_conan_install(tmp_path, name="fmt")
-    monkeypatch.setattr(conan, "install", lambda ref, options, deploy_dir: package)
+    monkeypatch.setattr(conan, "install", lambda project, ref, options, deploy_dir: package)
 
     result = runner.invoke(app, ["add-c", "fmt/10.2.1", "--name", "myfmt"])
     assert result.exit_code == 0, result.output
@@ -1192,7 +1211,7 @@ def test_add_c_conan_infers_name_from_ref(tmp_path, monkeypatch) -> None:
     _make_project(tmp_path)
     monkeypatch.chdir(tmp_path)
     package = _fake_conan_install(tmp_path, name="fmt")
-    monkeypatch.setattr(conan, "install", lambda ref, options, deploy_dir: package)
+    monkeypatch.setattr(conan, "install", lambda project, ref, options, deploy_dir: package)
 
     result = runner.invoke(app, ["add-c", "--conan", "fmt/10.2.1"])
     assert result.exit_code == 0, result.output

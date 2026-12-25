@@ -4,163 +4,139 @@
 
 Scaffold and manage **Cython projects** compiled with **zig** and managed by **uv** — no system C compiler required.
 
-`zyng` is a standalone Python CLI that creates Cython projects and wires their build to the
-[`ziglang`](https://pypi.org/project/ziglang/) wheel as the *only* C/C++ compiler, managing the
-project lifecycle through [uv](https://docs.astral.sh/uv/). C/C++ dependencies are local
-directories (headers/libraries you already have) copied into the project — no package manager.
+`zyng` creates a Cython project, compiles it with the [`ziglang`](https://pypi.org/project/ziglang/)
+wheel, and builds and publishes its wheels.
 
 ## Why zyng
 
-- **Zero system compiler.** zig ships as the `ziglang` Python wheel. By default one shared
-  `ziglang` install (via `uv tool install`) is reused by every zyng project, so `zyng new` never
-  has to reinstall its ~20,000 bundled toolchain files into a fresh venv. There is nothing to
-  install with `apt`/`brew` and no toolchain to configure.
-- **uv-managed projects.** Every project is a standard uv project: dependencies, the venv, and
-  test/run commands all go through uv. Both `zyng build` (dev loop) and plain `uv build` (wheels)
-  compile through zig.
-- **One `pyproject.toml`.** All deps needed to *compile, build, and ship* the extension live in the
-  generated `pyproject.toml`.
-- **Free cross-compilation.** Because the compiler is zig, retargeting to another OS/arch is a single
-  flag — no extra toolchains.
-- **C/C++ deps, your way.** `zyng add-c` vendors a C/C++ dependency into the project and registers
-  it in `pyproject.toml`. [Conan](https://conan.io) is the default source — `zyng` depends on it,
-  so `zyng add-c fmt/10.2.1` just works, no flag needed — but a local include/lib directory you
-  already have (`--include`/`--lib`) or a git repo cloned and built with zig (`--git <url>`) work
-  too.
-- **Instant `cimport`.** `zyng add-c` auto-generates a Cython `.pxd` from the vendored headers
-  (via [autopxd2](https://pypi.org/project/autopxd2/), a hard dependency of `zyng` itself — no
-  separate install step), so a new C dependency is `cimport`-able from a `.pyx` immediately — no
-  hand-transcribing declarations to get started.
-- **Typed extensions.** Every scaffolded module ships a hand-authored `.pyi` stub next to the
-  compiled `.so`/`.pyd`, so IDEs and type checkers see real signatures.
+- **No system compiler.** zig comes from the `ziglang` Python wheel and compiles everything: your
+  extension, Conan packages (on Linux) and git dependencies. One copy is shared by all projects.
+- **Wheels you can publish.** Linux wheels target a baseline CPU and glibc 2.28, are tagged
+  `manylinux`/`musllinux`, and are checked with `auditwheel` before they reach `dist/`.
+- **Little boilerplate.** A project is a `pyproject.toml`, one `setup.py` you don't need to edit,
+  and your code. Every `.pyx` is found and compiled automatically.
+- **C/C++ libraries in one command.** `zyng add-c fmt/10.2.1` fetches, builds and wires up a
+  library and generates a `.pxd`, so you can `cimport` it right away.
 
 ## Requirements
 
-- **Python >= 3.10**
-- **uv** (used to create and drive every generated project)
-
-You do **not** need to install zig yourself — it's provided by the `ziglang` wheel. By default
-`zyng` installs it once via `uv tool install ziglang` and shares that install across every
-project; pass `--vendor-zig` to `zyng new` to pin `ziglang` as that project's own dev dependency
-instead (installed into its own venv, exactly as older zyng versions always did).
-
-You also do **not** need to install Conan yourself — it's a hard dependency of `zyng` itself
-(pulled in alongside `typer`/`rich`/etc. when you `uv tool install zyng`), since `zyng add-c`
-uses it as the default C/C++ dependency source.
-
-You also do **not** need to install autopxd2 yourself — it's a hard dependency of `zyng` itself
-(pulled in alongside `typer`/`rich`/etc. when you `uv tool install zyng`), since `zyng add-c`/`zyng
-gen-stubs` use it to generate `.pxd` stubs.
+[uv](https://docs.astral.sh/uv/) and Python >= 3.10. zig, Conan and autopxd2 are installed for you.
+`zyng add-c --git` also needs git, and CMake or Autotools depending on the library.
 
 ## Install
 
 ```
-uv tool install zyng
+uv tool install git+https://github.com/xess0fd00m/zyng
 ```
 
-Editable/development install from a clone:
+> **Do not run `uv tool install zyng`.** The PyPI package called `zyng` is an unrelated project by
+> someone else. For the same reason, use `uvx --from git+https://github.com/xess0fd00m/zyng zyng ...`
+> to run it without installing.
 
-```
-git clone https://github.com/xess0fd00m/zyng
-cd zyng
-uv tool install --editable .
-```
+From a clone, for development: `uv tool install --editable .`
 
 ## Quickstart
 
 ```
-zyng new demo
+zyng init demo      # a working demo project, compiled and ready to import
 cd demo
-zyng build
-uv run python -c "import demo; print(demo.hello())"
+zyng test           # recompile what changed, then run pytest
+zyng build          # wheel + sdist in dist/
+zyng publish        # upload them to PyPI, after asking
 ```
 
-`zyng new` scaffolds a uv-managed project, creates its venv, and syncs dependencies -- which
-triggers an immediate editable build, so you know right away the toolchain actually works.
-Pass `--no-sync` to just render the files and skip the venv/build for a faster iteration loop;
-run `zyng build` (or `uv sync`) yourself whenever you're ready. `zyng build` cythonizes and
-compiles the extension in place with zig, and the import loads the freshly built `demo._core`
-extension module.
+The command is `zyng ...`, not `uv zyng ...`: uv has no plugin commands.
 
-## Command reference
+## Commands
 
 | Command | What it does | Key flags |
 |---------|--------------|-----------|
-| `zyng new <name>` | Create a new project in `./<name>/`. | `--python 3.10`, `--no-git`, `--no-sync`, `--vendor-zig` |
-| `zyng build` | Cythonize and compile the extension(s) in place using zig. | `--release` (`-O3`), `--target <zig-triple>` |
-| `zyng add <pkgs...>` | Add Python dependency(ies) (`uv add`). | `--dev` |
-| `zyng remove <pkgs...>` | Remove Python dependency(ies) (`uv remove`). | `--dev` |
-| `zyng add-c [name]` | Vendor a C/C++ dependency into the project: a Conan package (the default -- `zyng add-c fmt/10.2.1` needs no flag), a local include (and optionally lib) dir, or a git repo built with zig; also generates a `.pxd`. `name` is inferred from `--git`/`--conan`/`--include` when omitted. | `--name`, `--include`, `--lib`, `--library`, `--conan`, `--conan-option`, `--git`, `--rev`, `--build`, `--target`, `--force` |
-| `zyng remove-c <name>` | Remove a registered C/C++ dependency and its copied files (including any generated `.pxd`). | `--keep-files` |
-| `zyng gen-stubs <name>` | (Re)generate a Cython `.pxd` for a registered C dependency's headers. | `--header` |
-| `zyng run -- <cmd...>` | Run a command inside the project venv (`uv run`). | — |
-| `zyng test [args...]` | Run the test suite (`uv run pytest`); extra args forwarded to pytest. | — |
-| `zyng clean` | Remove build artefacts (`build/`, generated `*.c`, `*.so`/`*.pyd`). Never touches `include/`/`lib/`. | — |
-| `zyng info` | Print the resolved `[tool.zyng]` configuration and environment. | — |
+| `zyng init [name]` | Create a demo project in `./<name>/`, or in the current directory. | `--python`, `--no-git`, `--no-sync`, `--vendor-zig` |
+| `zyng test [args...]` | Compile in place, then run pytest. | any pytest argument |
+| `zyng run -- <cmd...>` | Compile in place, then run a command in the project's venv. | `--no-build` |
+| `zyng develop` | Only compile in place, next to the sources. | `--release` (`-O3`) |
+| `zyng build` | Build an optimised wheel and the sdist into `dist/`. | `--python 3.13` (repeatable), `--target`, `--no-sdist`, `--debug` |
+| `zyng publish` | Upload the current version from `dist/` with `uv publish`. | `--dry-run`, `--index`, `--publish-url`, `--yes` |
+| `zyng add <pkgs...>` / `remove` | Add or remove Python dependencies. `add numpy` also enables `cimport numpy`. | `--dev` |
+| `zyng add-c [ref]` | Add a C/C++ library, see [below](#cc-dependencies). | `--git`, `--include`, `--lib`, `--library`, `--name`, `--force` |
+| `zyng remove-c <name>` | Remove a C/C++ library and its files. | `--keep-files` |
+| `zyng gen-stubs <name>` | Regenerate a library's `.pxd`. | `--header` |
+| `zyng clean` | Remove build artefacts. | |
+| `zyng info` | Show the resolved configuration. | |
 
-## How it works
+`zyng publish` leaves credentials to uv: set `UV_PUBLISH_TOKEN`, or use trusted publishing in CI.
 
-```
-.pyx ──cythonize (setup.py)──▶ .c ──zig cc (CC/LDSHARED env)──▶ .so/.pyd ──▶ import <package>
-                                          ▲
-                          include_dirs/library_dirs/libraries from [[tool.zyng.c-dependencies]]
-```
-
-1. **`.pyx → .c`** — the generated `setup.py` runs `cythonize` on each module listed in
-   `[tool.zyng].modules`, applying `include_dirs`/`library_dirs`/`libraries` resolved directly
-   from `[[tool.zyng.c-dependencies]]`.
-2. **`.c → .so`/`.pyd`** — the build runs under `uv run`, with the four distutils compiler hooks
-   pointed at `ziglang`:
-
-   | Var | Value |
-   |-----|-------|
-   | `CC` | `<python> -m ziglang cc` |
-   | `CXX` | `<python> -m ziglang c++` |
-   | `LDSHARED` | `<python> -m ziglang cc -shared` |
-   | `AR` | `<python> -m ziglang ar` |
-
-   `<python>` is `python` (resolved inside the project's own venv) for a `--vendor-zig` project,
-   or an absolute path to the shared `uv tool install ziglang` env otherwise. `CFLAGS` is `-O2` by
-   default, `-O3` with `--release`. `uv build` always compiles through its own isolated
-   PEP 517 backend shim (`_zyng_build.py`, which needs its own `ziglang` build-system dependency
-   regardless of the shared/vendored dev-loop choice) so plain `uv build` never touches a system
-   compiler either.
-3. **import** — the compiled extension lands next to its source as `<package>._core`, alongside a
-   hand-authored `_core.pyi` stub, and is importable directly.
-
-A directory is a zyng project when its `pyproject.toml` carries a `[tool.zyng]` table. `zyng`
-commands walk up from the current directory to find it.
-
-### Generated project layout
+## Your project
 
 ```
 <root>/
-  pyproject.toml        build-system + [project] + [tool.zyng] + [dependency-groups]
-  _zyng_build.py         PEP 517 backend shim routing `uv build` through zig
-  setup.py               reads [tool.zyng], cythonizes, applies C-dependency flags
-  MANIFEST.in
-  .gitignore
-  README.md
-  include/                headers for C/C++ deps added via `zyng add-c`
-  lib/                    prebuilt libraries for C/C++ deps added via `zyng add-c`
+  pyproject.toml        metadata + [tool.zyng]
+  setup.py              compiles with zig; no need to edit it
   src/<package>/
-    __init__.py           re-exports from ._core
-    py.typed              PEP 561 typed-package marker
-    _core.pyx             Cython source -> <package>._core
-    _core.pyi              hand-authored stub, ships next to the compiled .so/.pyd
-  tests/
-    test_core.py           demonstrates calling into the compiled extension
+    __init__.py         re-exports from ._core
+    _core.pyx           Cython source -> <package>._core
+    _core.pyi           type stub, shipped in the wheel
+    py.typed
+  tests/test_core.py
+  include/  lib/        C/C++ libraries added with `zyng add-c`
 ```
 
-## Cross-compilation
+Add a module by adding a `.pyx` anywhere under `src/<package>/`. Module-specific settings go at the
+top of the `.pyx`, using Cython's own directives:
 
-Pass a zig target triple to retarget the build — no extra toolchain needed:
+```cython
+# distutils: language = c++
+# distutils: sources = src/demo/fast.cc
+# distutils: extra_compile_args = -std=c++20
+```
+
+Optional settings in `[tool.zyng]`:
+
+| Key | Meaning |
+|---|---|
+| `glibc = "2.28"` | Oldest glibc that Linux wheels run on |
+| `py-modules = ["fast"]` | Compile `src/<package>/fast.py` (Cython's pure-Python mode) |
+| `vendor-zig = true` | Take `ziglang` from the project's own dev dependencies |
+
+`uv build` and `pip install` also compile with zig. They skip two things `zyng build` adds: `-O3`
+instead of `-O2`, and the `auditwheel` check.
+
+### Projects created by an older zyng
+
+`zyng` stops with instructions when it finds the old `setup.py`. `zyng build` used to compile in
+place; that is now `zyng develop`.
+
+## Cross-compilation
 
 ```
 zyng build --target aarch64-linux-gnu
 ```
 
-The triple is appended as `-target <triple>` to the zig `CC`, `CXX`, and `LDSHARED` invocations.
+On Linux you can build x86_64 and aarch64 Linux wheels from either. The result is checked by
+`auditwheel` but cannot be run on your machine, so test it on the real thing. Windows and macOS wheels
+must be built on those systems, because they need that platform's Python headers.
+
+## Using zig as a drop-in cc
+
+`zig cc` rejects flags that real builds pass (distro `CFLAGS` with `-flto=auto`, the
+`-Wl,--exclude-libs,ALL` of uv-managed Pythons, ...). zyng ships wrappers that translate them:
+
+```
+CC=zyng-cc CXX=zyng-c++ AR=zyng-ar RANLIB=zyng-ranlib <your build command>
+```
+
+Unlike plain `zig cc`, they build for a baseline CPU unless you pass `-march`/`-mcpu`/`-target`,
+and don't add undefined-behaviour traps unless you ask with `-fsanitize=`.
+
+| Variable | Effect |
+|---|---|
+| `ZYNG_TARGET` | zig target triple, used when the command has no `-target` |
+| `ZYNG_ZIG` | path to the zig binary (default: the `ziglang` package, then `uv tool install ziglang`) |
+| `ZYNG_CC_VERBOSE=1` | print the final zig command |
+
+**OpenMP is not supported out of the box:** zig ships no `omp.h`, `libomp` or `libgomp`. The flags
+are passed on unchanged, so you get an error rather than a silently serial program. A `-shared`
+link with `-fopenmp` can even succeed and then fail when the library is loaded.
 
 ## C/C++ dependencies
 
@@ -176,7 +152,7 @@ step and no flag is needed, just pass the ref positionally:
 ```
 zyng add-c fmt/10.2.1
 zyng add-c zlib/1.3.1 --conan-option shared=False
-zyng build
+zyng develop
 ```
 
 `--conan <ref>` still works too (e.g. for scripts that want to be explicit, or when combined with
@@ -187,15 +163,18 @@ zyng add-c --conan fmt/10.2.1
 ```
 
 Names are inferred as `fmt`/`zlib` here. Conan's own `cpp_info` for the package supplies the linker
-library names automatically; pass `--library` to override them. Only the requested package's own
-headers/libraries are vendored — a package with transitive Conan dependencies needs each of those
-added with its own `add-c <ref>` call.
+library names automatically; pass `--library` to override them. Libraries the package depends on are
+vendored with it.
+
+On Linux, Conan compiles packages with zig instead of downloading ConanCenter's binaries: those use
+gcc's C++ library, and an extension linked with them would fail to import. The first `add-c` of a
+package is therefore slower; Conan caches the result.
 
 **A local directory** you already have headers (and optionally a prebuilt library) in:
 
 ```
 zyng add-c --include /path/to/zlib/include --lib /path/to/zlib/lib --library z
-zyng build
+zyng develop
 ```
 
 `zlib` is inferred from the parent of `include/` here (a directory literally named `include`,
@@ -208,7 +187,7 @@ guarantee as the Cython extension itself:
 zyng add-c --git https://github.com/example/mylib --rev v1.2.3
 zyng add-c --git https://github.com/example/oldlib --build configure
 zyng add-c --git https://github.com/example/headeronly --build plain
-zyng build
+zyng develop
 ```
 
 `mylib`/`oldlib`/`headeronly` are inferred from each URL here. `--build`, too, is optional and
@@ -243,7 +222,7 @@ zyng add-c --git https://github.com/example/mylib --target aarch64-linux-gnu
 zyng build --target aarch64-linux-gnu
 ```
 
-The triple is baked into the generated compiler wrapper scripts as a fixed `-target` argument (so
+The triple is baked into the generated compiler wrapper scripts as `ZYNG_TARGET` (so
 every compile/link the build system runs cross-compiles automatically — the archiver wrappers don't
 get it, since `zig ar` operates on already-compiled objects and doesn't take a target). The `cmake`
 recipe also sets `CMAKE_SYSTEM_NAME`/`CMAKE_SYSTEM_PROCESSOR` so CMake treats it as a genuine

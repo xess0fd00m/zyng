@@ -28,6 +28,9 @@ user's formatting and comments. (Generated ``setup.py`` instead uses stdlib
 
 from __future__ import annotations
 
+import platform
+import sys
+import sysconfig
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, List, Mapping, Optional
@@ -159,6 +162,7 @@ class Project:
             ``c-dependencies``. Empty list means no C/C++ deps.
         vendor_zig: Whether this project pins its own ``ziglang`` dev
             dependency rather than using the env shared across projects.
+        glibc: Oldest glibc that Linux wheels must run on.
     """
 
     root: Path
@@ -166,6 +170,7 @@ class Project:
     modules: List[str] = field(default_factory=list)
     c_dependencies: List[CDependency] = field(default_factory=list)
     vendor_zig: bool = False
+    glibc: str = "2.28"
 
     @classmethod
     def find(cls, start: Optional[Path] = None) -> "Project":
@@ -210,6 +215,7 @@ class Project:
             modules=modules,
             c_dependencies=c_dependencies,
             vendor_zig=vendor_zig,
+            glibc=str(table.get("glibc", "2.28")),
         )
 
     @property
@@ -231,6 +237,22 @@ class Project:
     def lib_dir(self) -> Path:
         """Absolute path to the project's ``lib/`` directory."""
         return self.root / "lib"
+
+    def zig_target(self, target: Optional[str] = None) -> Optional[str]:
+        """Return the zig target C/C++ dependencies must be built for.
+
+        Matches what the generated ``setup.py`` compiles the extension for, so
+        a dependency can't pull this machine's CPU or glibc into a wheel.
+
+        Args:
+            target: A triple the user asked for; only gets the glibc version.
+        """
+        if target is None:
+            if sys.platform != "linux":
+                return None
+            libc = "musl" if "musl" in sysconfig.get_config_var("EXT_SUFFIX") else "gnu"
+            target = f"{platform.machine()}-linux-{libc}"
+        return f"{target}.{self.glibc}" if target.endswith("-linux-gnu") else target
 
     def module_sources(self) -> List[Path]:
         """Return the ``.pyx`` source paths for all modules."""

@@ -32,6 +32,12 @@ def linux(monkeypatch):
 # --- build_env ---------------------------------------------------------------
 
 
+def test_refuses_a_setup_py_that_would_use_the_system_compiler(tmp_path: Path) -> None:
+    (tmp_path / "setup.py").write_text("from setuptools import setup\nsetup()\n")
+    with pytest.raises(RuntimeError, match="older zyng"):
+        builder.build_env(_project(tmp_path))
+
+
 def test_vendored_debug_env_is_empty(linux) -> None:
     assert builder.build_env(_project()) == {}
 

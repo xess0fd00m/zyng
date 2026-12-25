@@ -25,7 +25,7 @@ import shutil
 import subprocess
 import tempfile
 from pathlib import Path
-from typing import List, Optional
+from typing import Iterator, List, Optional
 from urllib.parse import urlsplit, urlunsplit
 
 import tomlkit
@@ -335,7 +335,27 @@ def _distributions(project: Project) -> List[Path]:
             "PyPI rejects wheels tagged plain linux_*: " + ", ".join(bare) + ". "
             "Delete them and run 'zyng build'."
         )
+    built = min(p.stat().st_mtime for p in found)
+    changed = next((p for p in _build_inputs(project) if p.stat().st_mtime > built), None)
+    if changed is not None:
+        raise RuntimeError(
+            f"{changed.relative_to(project.root)} changed after dist/ was built; "
+            "run 'zyng build' again."
+        )
     return found
+
+
+def _build_inputs(project: Project) -> Iterator[Path]:
+    """Yield the files a wheel is made from, without what building leaves among them."""
+    yield project.pyproject_path
+    yield project.root / "setup.py"
+    for directory in ("src", "include", "lib"):
+        for path in (project.root / directory).rglob("*"):
+            generated = "__pycache__" in path.parts or any(
+                part.endswith(".egg-info") for part in path.parts
+            )
+            if path.is_file() and not generated and path.suffix not in (".so", ".pyd"):
+                yield path
 
 
 def _without_credentials(url: str) -> str:
@@ -628,7 +648,7 @@ def add_c(
     if conan_ref is not None:
         with tempfile.TemporaryDirectory(prefix="zyng-conan-") as deploy_dir:
             try:
-                package = conan.install(conan_ref, conan_option, Path(deploy_dir))
+                package = conan.install(project, conan_ref, conan_option, Path(deploy_dir))
             except RuntimeError as exc:
                 err_console.print(f"[bold red]Error installing Conan package:[/] {escape(str(exc))}")
                 raise typer.Exit(1)

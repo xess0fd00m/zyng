@@ -284,7 +284,7 @@ def test_install_vendors_transitive_dependencies_but_not_build_tools(
 
     def node(name: str, libs: List[str], context: str) -> dict:
         include, lib = _deployed(tmp_path, name)
-        root = {"includedirs": [include], "libdirs": [lib], "libs": libs}
+        root = {"includedirs": [include], "libdirs": [lib], "libs": libs, "system_libs": ["m"]}
         return {"name": name, "context": context, "cpp_info": {"root": root}}
 
     nodes = {
@@ -298,7 +298,7 @@ def test_install_vendors_transitive_dependencies_but_not_build_tools(
 
     assert {p.name for p in package.include.iterdir()} == {"libpng.h", "zlib.h"}
     assert {p.name for p in package.lib.iterdir()} == {"liblibpng.a", "libzlib.a"}
-    assert package.libraries == ["png", "z"]
+    assert package.libraries == ["png", "z", "m"]  # system libraries last
 
 
 @pytest.mark.parametrize("cmake", [None, "/usr/bin/cmake"])

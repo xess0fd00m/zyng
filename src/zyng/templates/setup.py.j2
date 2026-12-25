@@ -117,12 +117,12 @@ for dep in ZYNG.get("c-dependencies", []):
             depends += [
                 p.relative_to(ROOT).as_posix()
                 for p in sorted((ROOT / dep[key]).rglob("*"))
-                if p.is_file()
+                if p.is_file() and p.is_relative_to(ROOT)
             ]
     libraries += dep.get("libraries", [])
 
 cython_path = list(include_dirs)
-if any(re.match(r"numpy\b", req) for req in CONFIG["build-system"]["requires"]):
+if any(re.match(r"numpy\b", req, re.IGNORECASE) for req in CONFIG["build-system"]["requires"]):
     import numpy
 
     include_dirs.append(numpy.get_include())

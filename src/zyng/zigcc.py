@@ -29,7 +29,7 @@ from typing import Iterator, List, Optional, Sequence, Tuple
 #: Driver flags whose next argument is a value, never to be read as a flag.
 _VALUE_FLAGS = frozenset(
     "-o -I -L -D -U -l -u -x -z -include -imacros -isystem -iquote -idirafter -isysroot "
-    "-iprefix -iwithprefix -MF -MT -MQ -T -F -framework -iframework -arch -target "
+    "-iprefix -iwithprefix -MF -MT -MQ -T -F -framework -iframework -arch -target --target "
     "--sysroot --param -mllvm -Xclang -Xassembler -Xpreprocessor -Xlinker".split()
 )
 
@@ -254,13 +254,13 @@ def multiarch(target: Optional[str] = None) -> str:
         system = "linux" if sys.platform.startswith("linux") else sys.platform
     if system.split(".")[0] != "linux":
         return ""
-    if arch == "native" or abi is None:
+    if arch == "native" or abi in (None, "native"):
         import platform
 
         if arch == "native":
             machine = platform.machine().lower()
             arch = {"amd64": "x86_64", "arm64": "aarch64"}.get(machine, machine)
-        if abi is None:
+        if abi in (None, "native"):
             abi = "gnu" if platform.libc_ver()[0] == "glibc" else "musl"
     arch = {"x86": "i386"}.get(arch, arch)
     return f"{arch}-linux-{abi}"
@@ -360,11 +360,12 @@ def _translate_responses(argv: Sequence[str]) -> Tuple[List[str], List[str], Lis
                 fd, path = tempfile.mkstemp(prefix="zyng-cc-", suffix=".rsp")
                 with open(fd, "w", encoding="utf-8", errors="surrogateescape") as handle:
                     for token in new_tokens:
-                        # Quote only if needed: a trailing backslash would
-                        # otherwise swallow the closing quote.
+                        # Trailing backslashes stay outside the quotes, where
+                        # they would escape the closing one.
                         if not token or re.search(r"""[\s"']""", token):
-                            escaped = token.replace('"', '\\"')
-                            token = f'"{escaped}"'
+                            body = token.rstrip("\\")
+                            tail = token[len(body) :]
+                            token = '"' + body.replace('"', '\\"') + '"' + tail
                         handle.write(token + "\n")
                 temps.append(path)
                 arg = "@" + path

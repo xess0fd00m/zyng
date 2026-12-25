@@ -380,3 +380,23 @@ def test_package_metadata_note_is_dropped() -> None:
     args, warnings = zigcc.translate(['-Wl,--package-metadata={"a":1},-O1', "a.o"], "cc")
     assert not any("package-metadata" in a for a in args)
     assert warnings == []
+
+
+def test_double_dash_target_takes_a_value() -> None:
+    assert zigcc._links_openmp(["--target", "aarch64-linux-gnu", "-fopenmp"]) is False
+
+
+def test_native_abi_resolves_to_the_hosts() -> None:
+    assert zigcc.multiarch("x86_64-linux-native") in ("x86_64-linux-gnu", "x86_64-linux-musl")
+
+
+@pytest.mark.parametrize("token", ["-IC:\\a b\\", "-IC:\\a b\\\\", '-DX="a b"', "-IC:\\ab\\"])
+def test_rewritten_response_file_keeps_tokens_intact(token: str, tmp_path: Path) -> None:
+    source = tmp_path / "args.rsp"
+    source.write_text(f"-static-libgcc '{token}' -DY=1")
+    argv, _, temps, _ = zigcc._translate_responses([f"@{source}"])
+    try:
+        assert zigcc._split_response(Path(argv[0][1:]).read_text()) == [token, "-DY=1"]
+    finally:
+        for path in temps:
+            os.remove(path)

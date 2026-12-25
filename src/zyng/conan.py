@@ -203,6 +203,7 @@ def install(
     include_dirs: List[str] = []
     lib_dirs: List[str] = []
     libraries: List[str] = []
+    system_libraries: List[str] = []
     for node in nodes:
         # Build-context nodes are tools (cmake, ...), not something to link.
         if node.get("context", "host") != "host":
@@ -213,10 +214,10 @@ def install(
             include_dirs += component.get("includedirs") or []
             lib_dirs += component.get("libdirs") or []
             libraries += component.get("libs") or []
-            libraries += component.get("system_libs") or []
+            system_libraries += component.get("system_libs") or []
 
     return ConanPackage(
         include=_merge_dirs(list(dict.fromkeys(include_dirs)), deploy_dir / "merged" / "include"),
         lib=_merge_dirs(list(dict.fromkeys(lib_dirs)), deploy_dir / "merged" / "lib"),
-        libraries=list(dict.fromkeys(libraries)),
+        libraries=list(dict.fromkeys(libraries + system_libraries)),
     )

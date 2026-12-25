@@ -1,0 +1,45 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest, windows-latest]
+        python: ["3.10", "3.14"]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    env:
+      UV_PYTHON: ${{ matrix.python }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - name: Unit tests
+        run: uv run pytest -q
+      - name: Install zyng
+        run: uv tool install .
+      - name: Create, test and build a project
+        working-directory: ${{ runner.temp }}
+        run: |
+          zyng init demo --python ${{ matrix.python }} --no-git
+          cd demo
+          zyng test
+          zyng build
+      - name: Use the wheel
+        working-directory: ${{ runner.temp }}
+        run: uv run --no-project --with demo/dist/*.whl python -c "import demo; print(demo.hello())"

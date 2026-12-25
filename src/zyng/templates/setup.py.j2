@@ -77,7 +77,9 @@ def linux_target():
 config_vars = sysconfig.get_config_vars()
 for key in ("CFLAGS", "OPT", "BASECFLAGS", "PY_CFLAGS", "PY_CFLAGS_NODIST", "LDFLAGS"):
     config_vars[key] = ""
-for key in ("CCSHARED", "LDCXXSHARED", "SHLIB_SUFFIX"):
+for key in (
+    "CC", "CXX", "LDSHARED", "LDCXXSHARED", "CCSHARED", "SHLIB_SUFFIX", "AR", "ARFLAGS"
+):
     config_vars[key] = config_vars.get(key) or ""
 
 options = {"build_ext": {"compiler": "unix"}}

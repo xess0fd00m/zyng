@@ -46,6 +46,26 @@ def _run(argv: Sequence[str], cwd: Optional[Path] = None) -> subprocess.Complete
         ) from exc
 
 
+def _ensure_default_profile() -> None:
+    """Auto-create Conan's default profile if this is a fresh Conan install.
+
+    A brand-new ``CONAN_HOME`` has no profiles at all, so ``conan install``
+    fails outright with "the default build profile ... doesn't exist" before
+    it gets anywhere near resolving the requested package -- detection
+    (compiler/arch/etc.) is a one-time machine-specific step Conan expects
+    users to run by hand (``conan profile detect``), which zyng shouldn't
+    force people to discover from a raw Conan traceback.
+
+    Checked via ``conan profile list`` rather than calling ``conan profile
+    detect`` unconditionally: re-running detect over an *existing* default
+    profile is itself a Conan error (it refuses to overwrite without
+    ``--force``), so this must stay a no-op once a profile exists.
+    """
+    result = _run([CONAN, "profile", "list", "--format=json"])
+    if "default" not in json.loads(result.stdout):
+        _run([CONAN, "profile", "detect"])
+
+
 class ConanPackage(NamedTuple):
     """Resolved include/lib output of a ``conan install`` for one package.
 
@@ -104,6 +124,8 @@ def install(ref: str, options: Sequence[str], deploy_dir: Path) -> ConanPackage:
         while the ``_fmt`` component carries ``libs=["fmt"]`` and
         ``system_libs=["m"]``.
     """
+    _ensure_default_profile()
+
     name = ref.split("/")[0]
     argv: List[str] = [
         CONAN,

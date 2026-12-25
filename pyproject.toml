@@ -43,3 +43,7 @@ dev = [
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/zyng"]
+
+[tool.pytest.ini_options]
+addopts = "-m 'not integration'"
+markers = ["integration: builds with real libraries, needs the network"]

@@ -400,3 +400,25 @@ def test_rewritten_response_file_keeps_tokens_intact(token: str, tmp_path: Path)
     finally:
         for path in temps:
             os.remove(path)
+
+
+@pytest.mark.parametrize("query", ["-dumpmachine", "-print-search-dirs", "-v"])
+def test_queries_get_a_target_without_glibc_version(query: str) -> None:
+    args, _ = zigcc.translate([query], "cc", target="x86_64-linux-gnu.2.28")
+    assert args[args.index("-target") + 1] == "x86_64-linux-gnu"
+
+
+@pytest.mark.parametrize(
+    "path, expected",
+    [
+        ("/usr/lib64/libm.so", "-lm"),
+        ("/lib/x86_64-linux-gnu/libpthread.so.0", "-lpthread"),
+        ("/usr/lib64/libz.so", "/usr/lib64/libz.so"),
+        ("/opt/x/lib/libm.a", "/opt/x/lib/libm.a"),
+    ],
+)
+def test_host_glibc_libraries_are_not_linked_by_path(path: str, expected: str) -> None:
+    args, _ = zigcc.translate(["a.o", path], "cc", target="x86_64-linux-gnu.2.28")
+    assert expected in args
+    # Without a pinned target the host's libraries are the right ones.
+    assert path in zigcc.translate(["a.o", path], "cc")[0]

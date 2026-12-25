@@ -183,6 +183,21 @@ def _has_target(argv: Sequence[str]) -> bool:
     return any(a in ("-target", "--target") or a.startswith("--target=") for a, _ in _walk(argv))
 
 
+#: glibc's own libraries, named by path (CMake's find_library does that).
+_HOST_LIBC = re.compile(r"(?:/usr)?/lib(?:64|/[\w-]+-linux-gnu)?/lib(c|m|dl|rt|pthread|util)\.(?:so|a)(?:\.\d+)?")
+
+
+def _unpin_target(target: str) -> str:
+    """Drop the glibc version, as in ``x86_64-linux-gnu.2.28``."""
+    return re.sub(r"(-gnu\w*)\.[\d.]+$", r"\1", target)
+
+
+def _is_query(argv: Sequence[str]) -> bool:
+    """Whether zig hands ``argv`` straight to clang, which rejects a glibc version."""
+    flags = [arg for arg, _ in _walk(argv)]
+    return flags == ["-v"] or any(a == "-dumpmachine" or a.startswith("-print-") for a in flags)
+
+
 def _links_openmp(argv: Sequence[str]) -> bool:
     wants_openmp, has_input = False, False
     for arg, value in _walk(argv):
@@ -216,7 +231,9 @@ def translate(
     """
     args, warnings = _rewrite(argv)
     if target and not _has_target([*args, *response]):
-        args = ["-target", target, *args]
+        args = ["-target", _unpin_target(target) if _is_query(args) else target, *args]
+        # The host's copies are for its own, newer glibc: use zig's.
+        args = [_HOST_LIBC.sub(r"-l\1", a) if _HOST_LIBC.fullmatch(a) else a for a in args]
     everything = [*args, *_rewrite(response)[0]]
     flags = [arg for arg, _ in _walk(everything)]
 

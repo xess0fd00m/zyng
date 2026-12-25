@@ -168,7 +168,7 @@ The triple is appended as `-target <triple>` to the zig `CC`, `CXX`, and `LDSHAR
 `-Wl,--exclude-libs,ALL` of uv-managed Pythons, ...). zyng ships wrappers that translate them:
 
 ```
-CC=zyng-cc CXX=zyng-c++ AR=zyng-ar RANLIB=zyng-ranlib <your build command>
+CC=zyng-cc CXX=zyng-cxx AR=zyng-ar RANLIB=zyng-ranlib <your build command>
 ```
 
 Unlike plain `zig cc`, they build for a baseline CPU unless you pass `-march`/`-mcpu`/`-target`,

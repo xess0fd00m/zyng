@@ -1,7 +1,7 @@
 """``zig cc`` / ``zig c++`` as a drop-in ``cc`` / ``c++``.
 
 zig rejects a number of flags that real build systems pass. :func:`translate`
-rewrites or drops them; the ``zyng-cc``, ``zyng-c++``, ``zyng-ar`` and
+rewrites or drops them; the ``zyng-cc``, ``zyng-cxx``, ``zyng-ar`` and
 ``zyng-ranlib`` console scripts (or ``python -m zyng.zigcc cc|c++|ar|ranlib``)
 then exec the zig binary with the result.
 
@@ -416,7 +416,7 @@ def cc() -> None:
 
 
 def cxx() -> None:
-    """Console script ``zyng-c++``."""
+    """Console script ``zyng-cxx``."""
     sys.exit(_compile("c++", sys.argv[1:]))
 
 

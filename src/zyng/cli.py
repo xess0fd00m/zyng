@@ -43,7 +43,7 @@ from rich.console import Console
 from rich.markup import escape
 from rich.table import Table
 
-from zyng import builder, conan, gitdep, scaffold, stubgen, uvtool
+from zyng import builder, conan, gitdep, pyi, scaffold, stubgen, uvtool
 from zyng.project import CDependency, CDependencySource, Project, update_c_dependencies
 
 app = typer.Typer(
@@ -113,6 +113,7 @@ def _scaffold_and_setup(
 ) -> None:
     """Render the project, optionally create the venv and compile, and init git."""
     scaffold.render_project(root, name=name, python=python, vendor_zig=vendor_zig)
+    pyi.refresh(Project.load(root))
     console.print(f"  scaffolded [bold]{name}[/] into [cyan]{escape(str(root))}[/]")
 
     if no_sync:
@@ -228,8 +229,26 @@ def new(
     _create_project(name, python, no_git, no_sync, vendor_zig)
 
 
-def _develop(project: Project, release: bool = False) -> None:
-    """Compile in place, or exit cleanly."""
+def _refresh_pyi(project: Project, quiet: bool = False) -> None:
+    """Regenerate the modules' ``.pyi`` files and say what happened."""
+    written, kept, problem = pyi.refresh(project)
+    for path in written:
+        console.print(f"[bold green]Updated[/] {path.relative_to(project.root).as_posix()}")
+    if quiet:
+        return
+    for path in kept:
+        console.print(
+            f"[yellow]note:[/] {path.relative_to(project.root).as_posix()} is written by hand; "
+            "delete it to have zyng generate it."
+        )
+    if problem:
+        err_console.print(f"[yellow]warning:[/] no .pyi for {escape(problem)}")
+
+
+def _develop(project: Project, release: bool = False, quiet: bool = True) -> None:
+    """Compile in place and refresh the stubs, or exit cleanly."""
+    # First, because an editor can use the stubs even when compiling fails.
+    _refresh_pyi(project, quiet)
     try:
         builder.develop(project, release=release)
     except Exception as exc:
@@ -249,7 +268,7 @@ def develop(
     project = _load_project()
     mode = "release (-O3)" if release else "debug (-O2)"
     console.print(f"Compiling [bold]{project.package}[/] ({mode})...")
-    _develop(project, release)
+    _develop(project, release, quiet=False)
     console.print("[bold green]Build complete.[/]")
 
 
@@ -271,6 +290,7 @@ def build(
 ) -> None:
     """Build an optimised wheel and sdist into dist/."""
     project = _load_project()
+    _refresh_pyi(project)
     try:
         written = builder.build_wheel(
             project,
@@ -837,6 +857,8 @@ def add_c(
         detail += f", lib={dep.lib}"
     detail += f", libraries={','.join(libraries)}"
     console.print(f"[bold green]Added[/] C dependency [bold]{name}[/] ({detail}).")
+
+    _refresh_pyi(project)
 
     # Declarations are a convenience: the library itself is registered by now,
     # so failing to generate them must not undo that.

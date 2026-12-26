@@ -27,7 +27,7 @@ src/{{ package }}/
     __init__.py     re-exports from the compiled core
     py.typed        marks the package as typed (PEP 561)
     _core.pyx       Cython source -> {{ package }}._core
-    _core.pyi       hand-authored stub matching _core.pyx, ships next to the .so
+    _core.pyi       types for editors, generated from _core.pyx by zyng
 tests/
     test_core.py    demonstrates calling into the compiled extension
 setup.py            build script (reads [tool.zyng] from pyproject.toml)

@@ -8,7 +8,6 @@ Template -> output mapping (relative to project root):
     setup.py.j2          -> setup.py
     package_init.py.j2   -> src/<package>/__init__.py
     module.pyx.j2        -> src/<package>/_core.pyx
-    module.pyi.j2        -> src/<package>/_core.pyi   (hand-authored stub)
     gitignore.j2         -> .gitignore
     README.md.j2         -> README.md
     test_core.py.j2      -> tests/test_core.py
@@ -75,7 +74,6 @@ def output_paths(dest: Path, name: str) -> "list[tuple[Optional[str], Path]]":
         "README.md.j2": dest / "README.md",
         "package_init.py.j2": src_dir / "__init__.py",
         "module.pyx.j2": src_dir / f"{DEFAULT_MODULE}.pyx",
-        "module.pyi.j2": src_dir / f"{DEFAULT_MODULE}.pyi",
         "test_core.py.j2": dest / "tests" / "test_core.py",
     }
     markers = [dest / "include" / ".gitkeep", dest / "lib" / ".gitkeep", src_dir / "py.typed"]

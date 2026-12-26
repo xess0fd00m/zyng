@@ -27,7 +27,6 @@ EXPECTED_FILES = [
     "src/demo/__init__.py",
     "src/demo/py.typed",
     "src/demo/_core.pyx",
-    "src/demo/_core.pyi",
     "tests/test_core.py",
 ]
 
@@ -213,15 +212,6 @@ def test_pyx_has_libc_and_c_sqrt(tmp_path: Path) -> None:
     for name in ("hello", "c_sqrt", "primes", "mean"):
         assert f"def {name}(" in pyx
         assert name in init
-
-
-def test_stub_matches_pyx_api(tmp_path: Path) -> None:
-    scaffold.render_project(tmp_path, name="demo", python="3.10")
-    pyi = (tmp_path / "src/demo/_core.pyi").read_text()
-    compile(pyi, str(tmp_path / "src/demo/_core.pyi"), "exec")
-    assert "def hello() -> str" in pyi
-    for name in ("c_sqrt", "primes", "mean"):
-        assert f"def {name}(" in pyi
 
 
 def test_build_requires_tomli_backport_marker(tmp_path: Path) -> None:

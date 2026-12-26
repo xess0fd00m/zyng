@@ -264,8 +264,7 @@ remove-c <name>`.
 from fmt cimport format
 
 def greet(str name) -> str:
-    cdef bytes c_name = name.encode()
-    return format("Hello {}!", <const char*>c_name).decode()
+    return format("Hello {}!", name.encode()).decode()
 ```
 
 C++ modules need no `# distutils: language = c++` line; the generated file takes care of it. C++

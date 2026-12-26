@@ -1,8 +1,10 @@
 """Command-line interface for ``zyng`` (Typer application).
 
 Command map (CLI name -> function):
-    new        -> new          create a new project in a new directory
-    build      -> build        compile the Cython extension(s) via zig
+    init       -> init         create a project (``new`` is a hidden alias)
+    develop    -> develop      compile the Cython extension(s) in place
+    build      -> build        build an optimised wheel and sdist into dist/
+    publish    -> publish      upload this version's files from dist/ (uv publish)
     add        -> add          add a Python dependency (uv add)
     remove     -> remove       remove a Python dependency (uv remove)
     add-c      -> add_c        add a C/C++ dependency (Conan <ref> by default, --include <dir>, or --git <url>)
@@ -16,14 +18,27 @@ Command map (CLI name -> function):
 
 from __future__ import annotations
 
+import os
 import re
+import shlex
 import shutil
 import subprocess
 import tempfile
 from pathlib import Path
-from typing import List, Optional
+from typing import Iterator, List, Optional
+from urllib.parse import urlsplit, urlunsplit
 
+import tomlkit
 import typer
+from packaging.requirements import InvalidRequirement, Requirement
+from packaging.utils import (
+    InvalidSdistFilename,
+    InvalidWheelFilename,
+    canonicalize_name,
+    parse_sdist_filename,
+    parse_wheel_filename,
+)
+from packaging.version import InvalidVersion, Version
 from rich.console import Console
 from rich.markup import escape
 from rich.table import Table
@@ -96,37 +111,23 @@ def _scaffold_and_setup(
     no_sync: bool = False,
     vendor_zig: bool = False,
 ) -> None:
-    """Render the project, optionally create the venv, sync deps, and init git."""
+    """Render the project, optionally create the venv and compile, and init git."""
     scaffold.render_project(root, name=name, python=python, vendor_zig=vendor_zig)
-    console.print(f"  scaffolded [bold]{name}[/] into [cyan]{root}[/]")
+    console.print(f"  scaffolded [bold]{name}[/] into [cyan]{escape(str(root))}[/]")
 
     if no_sync:
         console.print(
-            "  skipped venv/sync (--no-sync); run [cyan]zyng build[/] or "
-            "[cyan]uv sync[/] when ready"
+            "  skipped venv/sync (--no-sync); run [cyan]zyng develop[/] when ready"
         )
     else:
-        uvtool.venv(root, python=python)
-        # Sync build/dev dependencies (cython, ziglang if vendored, ...)
-        # without also installing/building the scaffolded project itself: uv
-        # shows normal, visible per-package download progress for this step,
-        # whereas installing the project would route through uv's PEP 517
-        # build path, which captures a custom backend's output and only
-        # surfaces it on failure -- hiding both the download progress and
-        # zig's compile behind one static spinner.
-        zig_env = builder.zig_env(python=builder.ziglang_python(vendor_zig))
-        uvtool.sync(root, dev=True, no_install_project=True, env=zig_env)
-        deps = "cython, ziglang" if vendor_zig else "cython"
-        console.print(f"  installed build dependencies ({deps})")
+        if not (root / ".venv").exists():
+            uvtool.venv(root, python=python)
+        # Not a plain 'uv sync', which would compile the project through uv's
+        # build step and hide zig's output behind a spinner.
+        builder.develop(Project.load(root))
+        console.print("  installed dependencies and compiled the extension with zig")
 
-        # Compile the extension ourselves via a plain subprocess instead, so
-        # zig's actual compile commands stream live rather than staying
-        # hidden inside uv's captured build step.
-        project = Project.load(root)
-        builder.build(project)
-        console.print("  compiled the extension via zig")
-
-    if not no_git:
+    if not no_git and not any((d / ".git").exists() for d in [root, *root.parents]):
         if shutil.which("git"):
             uvtool._run(["git", "init", "-q"], cwd=root)
             console.print("  initialised git repository")
@@ -136,74 +137,311 @@ def _scaffold_and_setup(
             )
 
 
-@app.command()
-def new(
-    name: str = typer.Argument(..., help="Project name; also the new directory name."),
-    python: str = typer.Option(
-        "3.11",
-        "--python",
-        help="Minimum Python version for the generated project (requires-python).",
-    ),
-    no_git: bool = typer.Option(
-        False,
-        "--no-git",
-        help="Do not run 'git init' in the new project.",
-    ),
-    no_sync: bool = typer.Option(
-        False,
-        "--no-sync",
-        help="Only render project files; skip 'uv venv'/'uv sync' (no immediate build).",
-    ),
-    vendor_zig: bool = typer.Option(
-        False,
-        "--vendor-zig",
-        help=(
-            "Pin 'ziglang' as this project's own dev dependency instead of using "
-            "the zig install shared across all zyng projects."
-        ),
-    ),
+def _create_project(
+    name: Optional[str],
+    python: str,
+    no_git: bool,
+    no_sync: bool,
+    vendor_zig: bool,
 ) -> None:
-    """Create a new Cython project in a new directory ``./<name>/``."""
-    root = Path.cwd() / name
-    if root.exists() and any(root.iterdir()):
-        err_console.print(
-            f"[bold red]Error:[/] destination [cyan]{root}[/] already exists "
-            "and is not empty."
-        )
-        raise typer.Exit(1)
-    root.mkdir(parents=True, exist_ok=True)
+    """Back ``init`` and ``new``: into ``./<name>/``, or the current directory."""
+    root = (Path.cwd() / name) if name is not None else Path.cwd()
+    # A directory name such as "My Project" is not a valid distribution name.
+    project_name = re.sub(r"[^A-Za-z0-9._-]+", "-", root.name).strip("._-") or "project"
+
+    if name is not None:
+        if root.exists() and any(root.iterdir()):
+            err_console.print(
+                f"[bold red]Error:[/] destination [cyan]{escape(str(root))}[/] already "
+                "exists and is not empty."
+            )
+            raise typer.Exit(1)
+    else:
+        taken = [
+            path.relative_to(root).as_posix()
+            for _, path in scaffold.output_paths(root, project_name)
+            if path.exists() or path.is_symlink()
+        ]
+        if taken:
+            err_console.print(
+                "[bold red]Error:[/] not overwriting existing files: " + escape(", ".join(taken))
+            )
+            raise typer.Exit(1)
+
     try:
-        _scaffold_and_setup(root, name, python, no_git, no_sync, vendor_zig)
-    except Exception as exc:  # pragma: no cover - surfaced to the user
+        root.mkdir(parents=True, exist_ok=True)
+        _scaffold_and_setup(root, project_name, python, no_git, no_sync, vendor_zig)
+    except Exception as exc:
         err_console.print(f"[bold red]Error:[/] {escape(str(exc))}")
         raise typer.Exit(1)
-    console.print(f"[bold green]Created[/] project [bold]{name}[/].")
+
+    console.print(f"[bold green]Created[/] project [bold]{project_name}[/]. Next:")
+    steps = [f"cd {shlex.quote(name)}"] if name is not None else []
+    for step in [*steps, "zyng test", "zyng build", "zyng publish"]:
+        console.print(f"  {step}", markup=False, highlight=False, soft_wrap=True)
+
+
+_PYTHON_OPTION = typer.Option(
+    "3.11",
+    "--python",
+    help="Minimum Python version for the generated project (requires-python).",
+)
+_NO_GIT_OPTION = typer.Option(False, "--no-git", help="Do not run 'git init'.")
+_NO_SYNC_OPTION = typer.Option(
+    False,
+    "--no-sync",
+    help="Only render project files; skip the venv, dependencies and first compile.",
+)
+_VENDOR_ZIG_OPTION = typer.Option(
+    False,
+    "--vendor-zig",
+    help=(
+        "Pin 'ziglang' as this project's own dev dependency instead of using "
+        "the zig install shared across all zyng projects."
+    ),
+)
+
+
+@app.command()
+def init(
+    name: Optional[str] = typer.Argument(
+        None, help="New directory to create; without it, use the current directory."
+    ),
+    python: str = _PYTHON_OPTION,
+    no_git: bool = _NO_GIT_OPTION,
+    no_sync: bool = _NO_SYNC_OPTION,
+    vendor_zig: bool = _VENDOR_ZIG_OPTION,
+) -> None:
+    """Create a Cython project with a demo module and tests."""
+    _create_project(name, python, no_git, no_sync, vendor_zig)
+
+
+@app.command(hidden=True)
+def new(
+    name: str = typer.Argument(..., help="Project name; also the new directory name."),
+    python: str = _PYTHON_OPTION,
+    no_git: bool = _NO_GIT_OPTION,
+    no_sync: bool = _NO_SYNC_OPTION,
+    vendor_zig: bool = _VENDOR_ZIG_OPTION,
+) -> None:
+    """Alias of ``init NAME``."""
+    _create_project(name, python, no_git, no_sync, vendor_zig)
+
+
+def _develop(project: Project, release: bool = False) -> None:
+    """Compile in place, or exit cleanly."""
+    try:
+        builder.develop(project, release=release)
+    except Exception as exc:
+        err_console.print(f"[bold red]Build failed:[/] {escape(str(exc))}")
+        raise typer.Exit(1)
+
+
+@app.command()
+def develop(
+    release: bool = typer.Option(
+        False,
+        "--release",
+        help="Recompile everything optimised (-O3) instead of the default (-O2).",
+    ),
+) -> None:
+    """Compile the project's Cython extension(s) in place using zig."""
+    project = _load_project()
+    mode = "release (-O3)" if release else "debug (-O2)"
+    console.print(f"Compiling [bold]{project.package}[/] ({mode})...")
+    _develop(project, release)
+    console.print("[bold green]Build complete.[/]")
 
 
 @app.command()
 def build(
-    release: bool = typer.Option(
-        False,
-        "--release",
-        help="Build optimised (-O3) instead of the default (-O2).",
-    ),
     target: Optional[str] = typer.Option(
         None,
         "--target",
-        help="Cross-compile to this zig target triple (e.g. aarch64-linux-gnu).",
+        help="Cross-build on Linux: x86_64-linux-gnu or aarch64-linux-gnu "
+        "(-musl on a musl host).",
     ),
+    python: List[str] = typer.Option(
+        [],
+        "--python",
+        help="Python version to build a wheel for; repeatable. Defaults to the project venv's.",
+    ),
+    no_sdist: bool = typer.Option(False, "--no-sdist", help="Only keep the wheel(s)."),
+    debug: bool = typer.Option(False, "--debug", help="Build with -O2 instead of -O3."),
 ) -> None:
-    """Compile the project's Cython extension(s) in-place using zig."""
+    """Build an optimised wheel and sdist into dist/."""
     project = _load_project()
-    mode = "release (-O3)" if release else "debug (-O2)"
-    tgt = f" for target [cyan]{target}[/]" if target else ""
-    console.print(f"Building [bold]{project.package}[/] ({mode}){tgt}...")
     try:
-        builder.build(project, release=release, target=target)
+        written = builder.build_wheel(
+            project,
+            release=not debug,
+            target=target,
+            pythons=python,
+            sdist=not no_sdist,
+        )
     except Exception as exc:
         err_console.print(f"[bold red]Build failed:[/] {escape(str(exc))}")
         raise typer.Exit(1)
-    console.print("[bold green]Build complete.[/]")
+    console.print("[bold green]Built:[/]")
+    for path in written:
+        _print_file(project, path)
+    if target:
+        console.print(
+            f"[yellow]note:[/] cross-built for {target}: not imported or tested on this machine."
+        )
+
+
+def _print_file(project: Project, path: Path) -> None:
+    """Print one distribution file with its size."""
+    size = path.stat().st_size / 1024
+    console.print(
+        f"  {path.relative_to(project.root).as_posix()} ({size:.1f} KiB)",
+        markup=False,
+        highlight=False,
+        soft_wrap=True,
+    )
+
+
+def _distributions(project: Project) -> List[Path]:
+    """Return the files in dist/ that belong to this project's current version."""
+    table = tomlkit.parse(project.pyproject_path.read_text(encoding="utf-8")).get("project", {})
+    if "name" not in table or "version" not in table:
+        raise RuntimeError("pyproject.toml needs a static [project] name and version.")
+    wanted = (canonicalize_name(str(table["name"])), Version(str(table["version"])))
+
+    found = []
+    for path in sorted((project.root / "dist").glob("*")):
+        try:
+            if path.name.endswith(".whl"):
+                name, version = parse_wheel_filename(path.name)[:2]
+            else:
+                name, version = parse_sdist_filename(path.name)
+        except (InvalidWheelFilename, InvalidSdistFilename, InvalidVersion):
+            continue
+        if (name, version) == wanted:
+            found.append(path)
+    if not found:
+        raise RuntimeError(
+            f"Nothing in dist/ for {table['name']} {table['version']}; run 'zyng build' first."
+        )
+    bare = [
+        p.name
+        for p in found
+        if p.suffix == ".whl"
+        and any(t.platform.startswith("linux_") for t in parse_wheel_filename(p.name)[3])
+    ]
+    if bare:
+        raise RuntimeError(
+            "PyPI rejects wheels tagged plain linux_*: " + ", ".join(bare) + ". "
+            "Delete them and run 'zyng build'."
+        )
+    built = min(p.stat().st_mtime for p in found)
+    changed = next((p for p in _build_inputs(project) if p.stat().st_mtime > built), None)
+    if changed is not None:
+        raise RuntimeError(
+            f"{changed.relative_to(project.root).as_posix()} changed after dist/ was built; "
+            "run 'zyng build' again."
+        )
+    return found
+
+
+def _build_inputs(project: Project) -> Iterator[Path]:
+    """Yield the files a wheel is made from, without what building leaves among them."""
+    yield project.pyproject_path
+    yield project.root / "setup.py"
+    for directory in ("src", "include", "lib"):
+        for path in (project.root / directory).rglob("*"):
+            generated = "__pycache__" in path.parts or any(
+                part.endswith(".egg-info") for part in path.parts
+            )
+            if path.is_file() and not generated and path.suffix not in (".so", ".pyd"):
+                yield path
+
+
+def _without_credentials(url: str) -> str:
+    """Drop any ``user:password@`` from ``url`` before printing it."""
+    parts = urlsplit(url)
+    return urlunsplit(parts._replace(netloc=parts.netloc.rsplit("@", 1)[-1]))
+
+
+@app.command()
+def publish(
+    index: Optional[str] = typer.Option(
+        None, "--index", help="Name of an index configured in pyproject.toml."
+    ),
+    publish_url: Optional[str] = typer.Option(
+        None, "--publish-url", help="Upload endpoint; default is PyPI."
+    ),
+    dry_run: bool = typer.Option(False, "--dry-run", help="Check everything, upload nothing."),
+    yes: bool = typer.Option(False, "--yes", "-y", help="Do not ask for confirmation."),
+) -> None:
+    """Upload this version's wheels and sdist from dist/ (credentials: see 'uv publish')."""
+    project = _load_project()
+    try:
+        files = _distributions(project)
+    except Exception as exc:
+        err_console.print(f"[bold red]Error:[/] {escape(str(exc))}")
+        raise typer.Exit(1)
+
+    pyproject = tomlkit.parse(project.pyproject_path.read_text(encoding="utf-8"))
+    uv_table = pyproject.get("tool", {}).get("uv", {})
+    url = publish_url or os.environ.get("UV_PUBLISH_URL") or str(uv_table.get("publish-url", ""))
+    index_name = index or os.environ.get("UV_PUBLISH_INDEX")
+    if index_name:
+        destination = f"index '{index_name}'"
+    elif url:
+        destination = _without_credentials(url)
+    else:
+        destination = "PyPI (https://upload.pypi.org/legacy/)"
+
+    for path in files:
+        _print_file(project, path)
+    console.print(f"Destination: {destination}", markup=False, highlight=False, soft_wrap=True)
+    if not (yes or dry_run):
+        typer.confirm("Upload these files?", abort=True)
+
+    try:
+        uvtool.publish(
+            project.root, files, index=index, publish_url=publish_url, dry_run=dry_run
+        )
+    except subprocess.CalledProcessError as exc:
+        # Not str(exc): it repeats the command line, URL included.
+        err_console.print(f"[bold red]Error:[/] 'uv publish' failed (exit {exc.returncode}).")
+        raise typer.Exit(exc.returncode)
+    except Exception as exc:
+        err_console.print(f"[bold red]Error:[/] {escape(str(exc))}")
+        raise typer.Exit(1)
+    if dry_run:
+        console.print("Dry run: nothing was uploaded.")
+
+
+def _numpy_requirement(packages: List[str]) -> Optional[str]:
+    """Return the entry of ``packages`` that asks for numpy, if any."""
+    for package in packages:
+        try:
+            if canonicalize_name(Requirement(package).name) == "numpy":
+                return package
+        except InvalidRequirement:  # a URL or a path
+            continue
+    return None
+
+
+def _set_numpy_build_requirement(project: Project, requirement: Optional[str]) -> None:
+    """Put ``requirement`` in [build-system].requires, or take numpy out when None.
+
+    ``setup.py`` adds numpy's headers only when it is listed there.
+    """
+    doc = tomlkit.parse(project.pyproject_path.read_text(encoding="utf-8"))
+    requires = doc["build-system"]["requires"]
+    for i in reversed(range(len(requires))):
+        if _numpy_requirement([str(requires[i])]):
+            del requires[i]
+    if requirement is not None:
+        # setup.py looks for the lower-case name, whatever the user typed.
+        entry = Requirement(requirement)
+        entry.name = "numpy"
+        requires.append(str(entry))
+    project.pyproject_path.write_text(tomlkit.dumps(doc), encoding="utf-8")
 
 
 @app.command()
@@ -218,7 +456,13 @@ def add(
     """Add Python dependency(ies) to the project (delegates to ``uv add``)."""
     project = _load_project()
     try:
+        # Record first, install after: compiling a module that already says
+        # 'cimport numpy' would fail before numpy is a build requirement.
         uvtool.add(project.root, packages, dev=dev)
+        numpy = _numpy_requirement(packages)
+        if numpy:
+            _set_numpy_build_requirement(project, numpy)
+        uvtool.sync(project.root, no_install_project=True, inexact=True)
     except Exception as exc:
         err_console.print(f"[bold red]Error:[/] {escape(str(exc))}")
         raise typer.Exit(1)
@@ -237,6 +481,13 @@ def remove(
     project = _load_project()
     try:
         uvtool.remove(project.root, packages, dev=dev)
+        if _numpy_requirement(packages):
+            doc = tomlkit.parse(project.pyproject_path.read_text(encoding="utf-8"))
+            runtime = [str(d) for d in doc.get("project", {}).get("dependencies", [])]
+            # 'remove --dev numpy' must not break a runtime dependency on it.
+            if not _numpy_requirement(runtime):
+                _set_numpy_build_requirement(project, None)
+        uvtool.sync(project.root, no_install_project=True)
     except Exception as exc:
         err_console.print(f"[bold red]Error:[/] {escape(str(exc))}")
         raise typer.Exit(1)
@@ -296,6 +547,11 @@ def add_c(
         "--rev",
         help="Branch/tag/commit to check out (only with --git). Defaults to the repo's default branch.",
     ),
+    cmake_option: List[str] = typer.Option(
+        [],
+        "--cmake-option",
+        help="CMake variable to set, e.g. 'BUILD_TESTS=OFF' (repeatable). Only valid with --git.",
+    ),
     git_build: Optional[str] = typer.Option(
         None,
         "--build",
@@ -308,8 +564,8 @@ def add_c(
         None,
         "--target",
         help="Zig target triple to cross-compile this git dependency for (only valid with "
-        "--git, e.g. 'x86_64-windows-gnu'). Pass the same triple to 'zyng build --target' "
-        "so the extension itself is compiled for it too.",
+        "--git, e.g. 'aarch64-linux-gnu'). For a Linux triple 'zyng build' supports, pass "
+        "it to 'zyng build --target' too, so the extension is compiled to match.",
     ),
     force: bool = typer.Option(
         False,
@@ -360,6 +616,9 @@ def add_c(
     if git_url is None and git_rev is not None:
         err_console.print("[bold red]Error:[/] --rev only applies with --git.")
         raise typer.Exit(1)
+    if git_url is None and cmake_option:
+        err_console.print("[bold red]Error:[/] --cmake-option only applies with --git.")
+        raise typer.Exit(1)
     if git_url is None and git_build is not None:
         err_console.print("[bold red]Error:[/] --build only applies with --git.")
         raise typer.Exit(1)
@@ -397,7 +656,7 @@ def add_c(
     if conan_ref is not None:
         with tempfile.TemporaryDirectory(prefix="zyng-conan-") as deploy_dir:
             try:
-                package = conan.install(conan_ref, conan_option, Path(deploy_dir))
+                package = conan.install(project, conan_ref, conan_option, Path(deploy_dir))
             except RuntimeError as exc:
                 err_console.print(f"[bold red]Error installing Conan package:[/] {escape(str(exc))}")
                 raise typer.Exit(1)
@@ -441,6 +700,7 @@ def add_c(
                     scratch_path / "src",
                     scratch_path / "install",
                     target=git_target,
+                    cmake_options=cmake_option,
                 )
             except RuntimeError as exc:
                 err_console.print(f"[bold red]Error building git dependency:[/] {escape(str(exc))}")
@@ -482,12 +742,21 @@ def add_c(
         if git_build is None:
             console.print(f"[yellow]note:[/] no --build given; auto-detected '{result.build_recipe}'.")
         if git_target:
-            console.print(
-                f"[yellow]note:[/] built for target '{git_target}' -- run "
-                f"[cyan]zyng build --target {git_target}[/] too, so the extension itself is "
-                "compiled for the same target."
-            )
-        source = CDependencySource(kind="git", url=git_url, rev=git_rev, build=result.build_recipe)
+            if re.fullmatch(r"(x86_64|aarch64)-linux-(gnu|musl)", git_target):
+                advice = (
+                    f"run [cyan]zyng build --target {git_target}[/] too, so the extension "
+                    "itself is compiled for the same target."
+                )
+            else:
+                advice = "'zyng build' only cross-builds for Linux, so build the wheel on that OS."
+            console.print(f"[yellow]note:[/] built for target '{git_target}' -- {advice}")
+        source = CDependencySource(
+            kind="git",
+            url=git_url,
+            rev=git_rev,
+            build=result.build_recipe,
+            options=list(cmake_option),
+        )
 
     else:
         has_lib = lib is not None
@@ -520,8 +789,8 @@ def add_c(
 
     dep = CDependency(
         name=name,
-        include=str(dest_include.relative_to(project.root)),
-        lib=str(dest_lib.relative_to(project.root)) if has_lib else None,
+        include=dest_include.relative_to(project.root).as_posix(),
+        lib=dest_lib.relative_to(project.root).as_posix() if has_lib else None,
         libraries=libraries,
         source=source,
     )
@@ -548,14 +817,14 @@ def add_c(
     # that shouldn't undo the successful add-c; a warning, not an Exit(1).
     try:
         stub = stubgen.generate(dest_include, name)
-        console.print(f"  generated [cyan]{stub.relative_to(project.root)}[/] ('cimport {name}' from a .pyx)")
+        console.print(f"  generated [cyan]{stub.relative_to(project.root).as_posix()}[/] ('cimport {name}' from a .pyx)")
     except RuntimeError as exc:
         err_console.print(
             f"[yellow]warning:[/] could not generate stubs for '{name}': {escape(str(exc))}. "
             f"Run 'zyng gen-stubs {name}' manually to retry."
         )
 
-    console.print("Run [cyan]zyng build[/] to pick it up.")
+    console.print("Run [cyan]zyng develop[/] to pick it up.")
 
 
 @app.command("gen-stubs")
@@ -585,7 +854,7 @@ def gen_stubs(
         err_console.print(f"[bold red]Error generating stubs:[/] {escape(str(exc))}")
         raise typer.Exit(1)
 
-    console.print(f"[bold green]Generated[/] {output.relative_to(project.root)}")
+    console.print(f"[bold green]Generated[/] {output.relative_to(project.root).as_posix()}")
 
 
 @app.command("remove-c")
@@ -617,24 +886,45 @@ def remove_c(
     console.print(f"[bold green]Removed[/] C dependency [bold]{name}[/].")
 
 
+def _run_in_venv(project: Project, cmd: List[str]) -> None:
+    """``uv run`` with ``src/`` importable; a failing command raises with its exit code."""
+    paths = [str(project.root / "src"), os.environ.get("PYTHONPATH")]
+    uvtool.run(
+        project.root,
+        cmd,
+        env={"PYTHONPATH": os.pathsep.join(filter(None, paths))},
+        no_sync=True,
+    )
+
+
 @app.command(
-    context_settings={"allow_extra_args": True, "ignore_unknown_options": True},
+    context_settings={
+        "allow_extra_args": True,
+        "ignore_unknown_options": True,
+        # Everything after the command, '--help' included, belongs to it.
+        "allow_interspersed_args": False,
+    },
 )
 def run(
     ctx: typer.Context,
     args: Optional[List[str]] = typer.Argument(
         None, help="Command and arguments to run inside the project venv."
     ),
+    no_build: bool = typer.Option(False, "--no-build", help="Do not compile first."),
 ) -> None:
-    """Run a command inside the project's uv venv (delegates to ``uv run``)."""
+    """Compile what changed, then run a command in the project's venv."""
     project = _load_project()
     cmd: List[str] = list(args or [])
     cmd += list(ctx.args)
     if not cmd:
         err_console.print("[bold red]Error:[/] no command given to run.")
         raise typer.Exit(1)
+    if not no_build:
+        _develop(project)
     try:
-        uvtool.run(project.root, cmd)
+        _run_in_venv(project, cmd)
+    except subprocess.CalledProcessError as exc:
+        raise typer.Exit(exc.returncode)
     except Exception as exc:
         err_console.print(f"[bold red]Error:[/] {escape(str(exc))}")
         raise typer.Exit(1)
@@ -649,13 +939,13 @@ def test(
         None, help="Extra arguments forwarded to pytest."
     ),
 ) -> None:
-    """Run the project's test suite (``uv run pytest``)."""
+    """Compile what changed, then run the project's tests (pytest)."""
     project = _load_project()
     extra: List[str] = list(args or [])
     extra += list(ctx.args)
-    cmd: List[str] = ["pytest", *extra]
+    _develop(project)
     try:
-        uvtool.run(project.root, cmd)
+        _run_in_venv(project, ["pytest", *extra])
     except subprocess.CalledProcessError as exc:
         if exc.returncode == 5:
             console.print("[yellow]warning:[/] no tests collected.")
@@ -668,33 +958,37 @@ def test(
 
 @app.command()
 def clean() -> None:
-    """Remove build artefacts (build/, generated *.c, *.so/*.pyd)."""
+    """Remove build artefacts (build/, dist/, *.egg-info, generated C, *.so/*.pyd)."""
     project = _load_project()
     root = project.root
+    src = root / "src"
     removed: List[str] = []
 
     def _rm(path: Path) -> None:
-        if path.is_dir():
+        if path.is_symlink() or path.is_file():
+            path.unlink()  # a link is removed, never what it points to
+        elif path.is_dir():
             shutil.rmtree(path, ignore_errors=True)
-            removed.append(str(path.relative_to(root)))
-        elif path.exists():
-            path.unlink()
-            removed.append(str(path.relative_to(root)))
+        else:
+            return
+        removed.append(path.relative_to(root).as_posix())
 
-    _rm(root / "build")
+    def _generated_by_cython(path: Path) -> bool:
+        with path.open("rb") as handle:
+            return b"Generated by Cython" in handle.readline()
 
-    src_dir = project.src_dir
-    if src_dir.is_dir():
-        for pyx in src_dir.glob("*.pyx"):
-            _rm(pyx.with_suffix(".c"))
-
-    src_parent = root / "src"
+    for path in [root / "build", root / "dist", *root.glob("*.egg-info"), *src.glob("**/*.egg-info")]:
+        _rm(path)
     for pattern in ("**/*.so", "**/*.pyd"):
-        for ext in src_parent.glob(pattern):
-            _rm(ext)
+        for path in src.glob(pattern):
+            _rm(path)
+    for pattern in ("**/*.c", "**/*.cpp"):
+        for path in src.glob(pattern):
+            if path.is_file() and _generated_by_cython(path):
+                _rm(path)
 
     if removed:
-        console.print("[bold green]Cleaned:[/] " + ", ".join(sorted(removed)))
+        console.print("[bold green]Cleaned:[/] " + escape(", ".join(sorted(removed))))
     else:
         console.print("Nothing to clean.")
 
@@ -712,7 +1006,7 @@ def info() -> None:
     cfg.add_row("modules", ", ".join(project.modules) or "(none)")
     cfg.add_row(
         "sources",
-        ", ".join(str(p.relative_to(project.root)) for p in project.module_sources()),
+        ", ".join(p.relative_to(project.root).as_posix() for p in project.module_sources()),
     )
     console.print(cfg)
 
@@ -730,7 +1024,10 @@ def info() -> None:
     try:
         if project.vendor_zig:
             proc = uvtool.run(
-                project.root, ["python", "-m", "ziglang", "version"], capture=True
+                project.root,
+                ["python", "-m", "ziglang", "version"],
+                capture=True,
+                no_sync=True,
             )
         else:
             python = builder.ziglang_python(project.vendor_zig)
@@ -741,13 +1038,14 @@ def info() -> None:
         zig_version = f"unavailable ({escape(str(exc))})"
     console.print(f"\n[bold]zig:[/] {zig_version}")
 
-    env = builder.compile_env(project)
-    wiring = Table(title="compiler wiring", show_header=False, title_justify="left")
-    wiring.add_column("var", style="bold cyan")
-    wiring.add_column("value")
-    for key in ("CC", "CXX", "LDSHARED", "AR", "CFLAGS"):
-        wiring.add_row(key, env[key])
-    console.print(wiring)
+    if project.vendor_zig:
+        binary = "the project venv's ziglang"
+    else:
+        try:
+            binary = str(builder.zig_binary())
+        except Exception as exc:
+            binary = f"unavailable ({exc})"
+    console.print(f"[bold]zig binary:[/] {escape(binary)}", soft_wrap=True)
 
 
 if __name__ == "__main__":  # pragma: no cover

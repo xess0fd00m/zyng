@@ -8,6 +8,8 @@ for ``plain``, an ``install_dir`` with the same for ``cmake``).
 
 from __future__ import annotations
 
+import os
+import shlex
 import subprocess
 import sys
 from pathlib import Path
@@ -17,6 +19,14 @@ import pytest
 
 from zyng import builder, gitdep
 from zyng.project import Project
+
+_REAL_ZIG_PATH = gitdep._zig_path
+
+
+@pytest.fixture(autouse=True)
+def fake_zig_path(monkeypatch):
+    """Locating zig runs the project's python, which these tests fake."""
+    monkeypatch.setattr(gitdep, "_zig_path", lambda project: "/fake/zig")
 
 
 @pytest.fixture
@@ -163,6 +173,7 @@ def test_fetch_and_build_cmake_invokes_configure_build_install(
     assert result.lib == tmp_path / "install" / "lib"
 
 
+@pytest.mark.skipif(os.name == "nt", reason="inspects POSIX shell wrappers")
 def test_fetch_and_build_cmake_wrapper_scripts_use_vendored_uv_run(
     monkeypatch, tmp_path: Path
 ) -> None:
@@ -193,8 +204,15 @@ def test_fetch_and_build_cmake_wrapper_scripts_use_vendored_uv_run(
     wrapper = tmp_path / "clone-zig-wrappers" / "zigcc"
     assert wrapper.is_file()
     content = wrapper.read_text()
-    assert "uv run --project" in content
-    assert "--no-sync python -m ziglang cc" in content
+    assert "export ZYNG_ZIG=/fake/zig" in content
+    # Never the bare host: that would leak its CPU and glibc into the wheel.
+    assert f"export ZYNG_TARGET={shlex.quote(project.zig_target() or '')}" in content
+    assert f"{sys.executable} -m zyng.zigcc cc" in content
+    # ar doesn't go through the shim: it runs the vendored ziglang directly.
+    ar = (tmp_path / "clone-zig-wrappers" / "zigar").read_text()
+    assert "uv run --project" in ar
+    assert "--no-sync python -m ziglang ar" in ar
+    assert "TARGET" not in ar
 
 
 def test_build_cmake_rejects_missing_cmakelists(monkeypatch, tmp_path: Path) -> None:
@@ -422,7 +440,8 @@ def test_fetch_and_build_cmake_allowed_on_windows_uses_bat_wrapper_and_ninja(
     assert wrapper.is_file()
     content = wrapper.read_text()
     assert content.startswith("@echo off")
-    assert "-m ziglang cc" in content
+    assert 'set "ZYNG_ZIG=/fake/zig"\r\n' in wrapper.read_bytes().decode()
+    assert "-m zyng.zigcc cc %*" in content
     assert "%*" in content
 
     configure_call = calls[1]
@@ -541,7 +560,8 @@ def test_target_baked_into_wrapper_script(monkeypatch, tmp_path: Path) -> None:
     )
 
     wrapper = tmp_path / "clone-zig-wrappers" / "zigcc"
-    assert "-target x86_64-windows-gnu" in wrapper.read_text()
+    assert "export ZYNG_TARGET=x86_64-windows-gnu\n" in wrapper.read_text()
+    assert "x86_64-windows-gnu" not in (wrapper.parent / "zigar").read_text()
 
 
 def test_target_sets_cmake_system_name_and_processor(monkeypatch, tmp_path: Path) -> None:
@@ -660,3 +680,43 @@ def test_target_rejected_with_plain_recipe(monkeypatch, tmp_path: Path) -> None:
             tmp_path / "install",
             target="x86_64-windows-gnu",
         )
+
+
+@pytest.mark.parametrize("vendor_zig", [False, True])
+def test_zig_path_asks_the_projects_python(monkeypatch, tmp_path: Path, vendor_zig: bool) -> None:
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(builder, "ziglang_python", lambda vendor_zig: "python")
+    calls: List[List[str]] = []
+
+    def fake_run(argv, **kwargs):
+        calls.append(argv)
+        return subprocess.CompletedProcess(argv, 0, stdout="/site/ziglang\n")
+
+    monkeypatch.setattr(gitdep.subprocess, "run", fake_run)
+
+    assert _REAL_ZIG_PATH(_project(tmp_path, vendor_zig=vendor_zig)) == str(Path("/site/ziglang/zig"))
+    assert calls[0][:2] == (["uv", "run"] if vendor_zig else ["python", "-c"])
+
+
+def test_zig_path_failure_is_a_clear_error(monkeypatch, tmp_path: Path) -> None:
+    monkeypatch.setattr(builder, "ziglang_python", lambda vendor_zig: "python")
+
+    def fake_run(argv, **kwargs):
+        raise subprocess.CalledProcessError(1, argv, stderr="No module named 'ziglang'")
+
+    monkeypatch.setattr(gitdep.subprocess, "run", fake_run)
+
+    with pytest.raises(RuntimeError, match="No module named 'ziglang'"):
+        _REAL_ZIG_PATH(_project(tmp_path))
+
+
+def test_cmake_step_accepts_projects_older_than_cmake_4_allows(tmp_path: Path, monkeypatch) -> None:
+    calls = []
+    monkeypatch.setattr(gitdep, "write_zig_wrappers", lambda p, d, tools, target=None: {k: d / k for k in tools})
+    monkeypatch.setattr(gitdep, "_run", lambda argv, cwd=None: calls.append(list(argv)))
+    clone = tmp_path / "clone"
+    clone.mkdir()
+    (clone / "CMakeLists.txt").touch()
+    gitdep._build_cmake(_project(tmp_path), clone, tmp_path / "install", options=["TESTS=OFF"])
+    assert "-DCMAKE_POLICY_VERSION_MINIMUM=3.5" in calls[0]
+    assert "-DTESTS=OFF" in calls[0]

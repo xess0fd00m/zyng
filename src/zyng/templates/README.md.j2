@@ -1,8 +1,22 @@
 # {{ name }}
 
-A Cython project compiled with [zig](https://ziglang.org/) (via the `ziglang`
-PyPI module, no system C compiler required) and managed by
+A Cython project compiled with [zig](https://ziglang.org/) (from the `ziglang`
+PyPI package, no system C compiler needed) and managed by
 [uv](https://docs.astral.sh/uv/). Scaffolded by `zyng`.
+
+## Everyday commands
+
+```sh
+zyng test                 # compile what changed, then run pytest
+zyng run python -c "import {{ package }}; print({{ package }}.primes(5))"
+zyng develop --release    # recompile everything in place with -O3
+zyng build                # optimised wheel + sdist in dist/
+zyng publish --dry-run    # check what would be uploaded
+zyng publish              # upload to PyPI
+zyng clean                # remove build artefacts
+```
+
+`zyng add numpy` also makes `cimport numpy` work in `.pyx` files.
 
 ## Layout
 
@@ -17,18 +31,7 @@ src/{{ package }}/
 tests/
     test_core.py    demonstrates calling into the compiled extension
 setup.py            build script (reads [tool.zyng] from pyproject.toml)
-_zyng_build.py      PEP 517 backend shim that routes `uv build` through zig
 pyproject.toml      project metadata + [tool.zyng] config
-```
-
-## Develop
-
-```sh
-zyng build            # compile the extension in place (-O2)
-zyng build --release  # optimised build (-O3)
-zyng run python -c "import {{ package }}; print({{ package }}.hello())"
-zyng test             # run pytest
-uv build              # build a wheel/sdist -- also compiled with zig
 ```
 
 ## C/C++ dependencies
@@ -38,12 +41,8 @@ this project and registers it in `pyproject.toml`:
 
 ```sh
 zyng add-c zlib --include /path/to/zlib/include --lib /path/to/zlib/lib --library z
-zyng build   # picks up include/zlib and lib/zlib automatically
+zyng develop   # picks up include/zlib and lib/zlib automatically
 ```
 
 Header-only dependencies can omit `--lib`. Remove a dependency (and its copied
-files) with:
-
-```sh
-zyng remove-c zlib
-```
+files) with `zyng remove-c zlib`.

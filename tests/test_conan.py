@@ -9,6 +9,7 @@ real ``conan`` process.
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 from pathlib import Path
 from typing import List, Optional
@@ -16,6 +17,18 @@ from typing import List, Optional
 import pytest
 
 from zyng import conan
+from zyng.project import Project
+
+PROJECT = Project(root=Path("/proj"), package="proj")
+
+
+def _deployed(tmp_path: Path, name: str) -> "tuple[str, str]":
+    """Create a deployed package's include/ and lib/ with one file each."""
+    include, lib = tmp_path / name / "include", tmp_path / name / "lib"
+    for directory, filename in ((include, f"{name}.h"), (lib, f"lib{name}.a")):
+        directory.mkdir(parents=True)
+        (directory / filename).touch()
+    return str(include), str(lib)
 
 
 @pytest.fixture(autouse=True)
@@ -30,6 +43,16 @@ def _pin_conan_executable(monkeypatch):
     resolution logic itself.
     """
     monkeypatch.setattr(conan, "CONAN", "conan")
+
+
+@pytest.fixture(autouse=True)
+def _wrappers(monkeypatch):
+    """Skip locating zig; wrapper scripts are covered by test_gitdep."""
+    monkeypatch.setattr(
+        conan.gitdep,
+        "write_zig_wrappers",
+        lambda project, dest, tools, target=None: {key: dest / f"zig{key}" for key in tools},
+    )
 
 
 def _graph_json(name: str, ref: str, include: str, lib: str, libs: List[str]) -> str:
@@ -88,9 +111,8 @@ def test_install_builds_expected_argv(fake_conan_run, tmp_path: Path) -> None:
     calls, state = fake_conan_run
     state["stdout"] = _graph_json("zlib", "zlib/1.3.1", "/x/include", "/x/lib", ["z"])
 
-    conan.install("zlib/1.3.1", [], tmp_path / "deploy")
+    conan.install(PROJECT, "zlib/1.3.1", [], tmp_path / "deploy")
 
-    assert len(calls) == 2
     argv = calls[-1]
     assert argv[:2] == ["conan", "install"]
     assert "--requires=zlib/1.3.1" in argv
@@ -104,7 +126,7 @@ def test_install_passes_options_scoped_to_package_name(fake_conan_run, tmp_path:
     calls, state = fake_conan_run
     state["stdout"] = _graph_json("fmt", "fmt/10.2.1", "/x/include", "/x/lib", ["fmt"])
 
-    conan.install("fmt/10.2.1", ["shared=False"], tmp_path / "deploy")
+    conan.install(PROJECT, "fmt/10.2.1", ["shared=False"], tmp_path / "deploy")
 
     argv = calls[-1]
     assert "-o" in argv
@@ -113,19 +135,19 @@ def test_install_passes_options_scoped_to_package_name(fake_conan_run, tmp_path:
 
 def test_install_resolves_include_lib_and_libraries(fake_conan_run, tmp_path: Path) -> None:
     _, state = fake_conan_run
-    state["stdout"] = _graph_json(
-        "zlib", "zlib/1.3.1", "/deploy/zlib/include", "/deploy/zlib/lib", ["z"]
-    )
+    include, lib = _deployed(tmp_path, "zlib")
+    state["stdout"] = _graph_json("zlib", "zlib/1.3.1", include, lib, ["z"])
 
-    package = conan.install("zlib/1.3.1", [], tmp_path / "deploy")
+    package = conan.install(PROJECT, "zlib/1.3.1", [], tmp_path / "deploy")
 
-    assert package.include == Path("/deploy/zlib/include")
-    assert package.lib == Path("/deploy/zlib/lib")
+    assert [p.name for p in package.include.iterdir()] == ["zlib.h"]
+    assert [p.name for p in package.lib.iterdir()] == ["libzlib.a"]
     assert package.libraries == ["z"]
 
 
 def test_install_header_only_package_has_no_lib(fake_conan_run, tmp_path: Path) -> None:
     _, state = fake_conan_run
+    include, _lib = _deployed(tmp_path, "header_only")
     state["stdout"] = json.dumps(
         {
             "graph": {
@@ -136,7 +158,7 @@ def test_install_header_only_package_has_no_lib(fake_conan_run, tmp_path: Path) 
                         "name": "header_only",
                         "cpp_info": {
                             "root": {
-                                "includedirs": ["/deploy/header_only/include"],
+                                "includedirs": [include],
                                 "libdirs": None,
                                 "libs": None,
                             }
@@ -147,9 +169,9 @@ def test_install_header_only_package_has_no_lib(fake_conan_run, tmp_path: Path) 
         }
     )
 
-    package = conan.install("header_only/1.0", [], tmp_path / "deploy")
+    package = conan.install(PROJECT, "header_only/1.0", [], tmp_path / "deploy")
 
-    assert package.include == Path("/deploy/header_only/include")
+    assert [p.name for p in package.include.iterdir()] == ["header_only.h"]
     assert package.lib is None
     assert package.libraries == []
 
@@ -159,6 +181,7 @@ def test_install_aggregates_libs_from_components(fake_conan_run, tmp_path: Path)
     # libs/system_libs on a component key rather than duplicating them onto
     # "root", which otherwise has root.libs == null.
     _, state = fake_conan_run
+    include, lib = _deployed(tmp_path, "fmt")
     state["stdout"] = json.dumps(
         {
             "graph": {
@@ -169,14 +192,14 @@ def test_install_aggregates_libs_from_components(fake_conan_run, tmp_path: Path)
                         "name": "fmt",
                         "cpp_info": {
                             "root": {
-                                "includedirs": ["/deploy/fmt/include"],
-                                "libdirs": ["/deploy/fmt/lib"],
+                                "includedirs": [include],
+                                "libdirs": [lib],
                                 "libs": None,
                                 "system_libs": None,
                             },
                             "_fmt": {
-                                "includedirs": ["/deploy/fmt/include"],
-                                "libdirs": ["/deploy/fmt/lib"],
+                                "includedirs": [include],
+                                "libdirs": [lib],
                                 "libs": ["fmt"],
                                 "system_libs": ["m"],
                             },
@@ -187,10 +210,10 @@ def test_install_aggregates_libs_from_components(fake_conan_run, tmp_path: Path)
         }
     )
 
-    package = conan.install("fmt/10.2.1", [], tmp_path / "deploy")
+    package = conan.install(PROJECT, "fmt/10.2.1", [], tmp_path / "deploy")
 
-    assert package.include == Path("/deploy/fmt/include")
-    assert package.lib == Path("/deploy/fmt/lib")
+    assert (package.include / "fmt.h").is_file()
+    assert (package.lib / "libfmt.a").is_file()
     assert package.libraries == ["fmt", "m"]
 
 
@@ -199,7 +222,7 @@ def test_install_raises_if_package_missing_from_graph(fake_conan_run, tmp_path: 
     state["stdout"] = _graph_json("other", "other/1.0", "/x/include", "/x/lib", ["other"])
 
     with pytest.raises(RuntimeError, match="did not report a package named 'zlib'"):
-        conan.install("zlib/1.3.1", [], tmp_path / "deploy")
+        conan.install(PROJECT, "zlib/1.3.1", [], tmp_path / "deploy")
 
 
 def test_install_raises_on_bad_json(fake_conan_run, tmp_path: Path) -> None:
@@ -207,7 +230,7 @@ def test_install_raises_on_bad_json(fake_conan_run, tmp_path: Path) -> None:
     state["stdout"] = "not json"
 
     with pytest.raises(RuntimeError, match="could not parse"):
-        conan.install("zlib/1.3.1", [], tmp_path / "deploy")
+        conan.install(PROJECT, "zlib/1.3.1", [], tmp_path / "deploy")
 
 
 def test_install_raises_on_conan_failure(fake_conan_run, tmp_path: Path) -> None:
@@ -215,30 +238,32 @@ def test_install_raises_on_conan_failure(fake_conan_run, tmp_path: Path) -> None
     state["returncode"] = 1
 
     with pytest.raises(RuntimeError, match="failed"):
-        conan.install("bogus/9.9.9", [], tmp_path / "deploy")
+        conan.install(PROJECT, "bogus/9.9.9", [], tmp_path / "deploy")
 
 
 def test_install_detects_default_profile_on_fresh_conan_home(
-    fake_conan_run, tmp_path: Path
+    fake_conan_run, tmp_path: Path, monkeypatch
 ) -> None:
+    monkeypatch.setattr(conan.sys, "platform", "darwin")
     calls, state = fake_conan_run
     state["profiles"] = []  # fresh CONAN_HOME: no profiles exist yet
     state["stdout"] = _graph_json("zlib", "zlib/1.3.1", "/x/include", "/x/lib", ["z"])
 
-    conan.install("zlib/1.3.1", [], tmp_path / "deploy")
+    conan.install(PROJECT, "zlib/1.3.1", [], tmp_path / "deploy")
 
     assert [c[1] for c in calls] == ["profile", "profile", "install"]
     assert calls[1][2] == "detect"
 
 
 def test_install_skips_profile_detect_when_default_already_exists(
-    fake_conan_run, tmp_path: Path
+    fake_conan_run, tmp_path: Path, monkeypatch
 ) -> None:
+    monkeypatch.setattr(conan.sys, "platform", "darwin")
     calls, state = fake_conan_run
     state["profiles"] = ["default"]
     state["stdout"] = _graph_json("zlib", "zlib/1.3.1", "/x/include", "/x/lib", ["z"])
 
-    conan.install("zlib/1.3.1", [], tmp_path / "deploy")
+    conan.install(PROJECT, "zlib/1.3.1", [], tmp_path / "deploy")
 
     assert [c[1] for c in calls] == ["profile", "install"]
 
@@ -250,4 +275,67 @@ def test_run_raises_clear_error_when_conan_missing(monkeypatch, tmp_path: Path) 
     monkeypatch.setattr(conan.subprocess, "run", fake_run)
 
     with pytest.raises(RuntimeError, match="could not run conan"):
-        conan.install("zlib/1.3.1", [], tmp_path / "deploy")
+        conan.install(PROJECT, "zlib/1.3.1", [], tmp_path / "deploy")
+
+
+def test_install_vendors_transitive_dependencies_but_not_build_tools(
+    fake_conan_run, tmp_path: Path
+) -> None:
+    _, state = fake_conan_run
+
+    def node(name: str, libs: List[str], context: str) -> dict:
+        include, lib = _deployed(tmp_path, name)
+        root = {"includedirs": [include], "libdirs": [lib], "libs": libs, "system_libs": ["m"]}
+        return {"name": name, "context": context, "cpp_info": {"root": root}}
+
+    nodes = {
+        "1": node("libpng", ["png"], "host"),
+        "2": node("zlib", ["z"], "host"),
+        "3": node("cmake", ["cmake"], "build"),
+    }
+    state["stdout"] = json.dumps({"graph": {"nodes": nodes}})
+
+    package = conan.install(PROJECT, "libpng/1.6.43", [], tmp_path / "deploy")
+
+    assert {p.name for p in package.include.iterdir()} == {"libpng.h", "zlib.h"}
+    assert {p.name for p in package.lib.iterdir()} == {"liblibpng.a", "libzlib.a"}
+    assert package.libraries == ["png", "z", "m"]  # system libraries last
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the zig profile is Linux-only")
+@pytest.mark.parametrize("cmake", [None, "/usr/bin/cmake"])
+def test_linux_builds_with_zig_and_libcxx(
+    fake_conan_run, tmp_path: Path, monkeypatch, cmake: Optional[str]
+) -> None:
+    calls, state = fake_conan_run
+    monkeypatch.setattr(conan.sys, "platform", "linux")
+    monkeypatch.setattr(conan.shutil, "which", lambda name: cmake)
+    state["stdout"] = _graph_json("fmt", "fmt/10.2.1", "/x/include", "/x/lib", ["fmt"])
+
+    conan.install(PROJECT, "fmt/10.2.1", [], tmp_path / "deploy")
+
+    assert [c[1] for c in calls] == ["install"]  # needs no default profile
+    host, build = (
+        Path(next(a for a in calls[0] if a.startswith(flag))[len(flag) :]).read_text()
+        for flag in ("-pr:h=", "-pr:b=")
+    )
+    for profile in (host, build):
+        assert "compiler.libcxx=libc++" in profile
+        assert '"cpp": "' + str(tmp_path / "deploy/wrappers/zigcxx") in profile
+    # A missing cmake is fetched by Conan, but never to build cmake itself.
+    assert ("[tool_requires]" in host) is (cmake is None)
+    assert "[tool_requires]" not in build
+
+
+def test_windows_builds_with_zig_and_ninja(fake_conan_run, tmp_path: Path, monkeypatch) -> None:
+    calls, state = fake_conan_run
+    monkeypatch.setattr(conan.sys, "platform", "win32")
+    monkeypatch.setattr(conan.platform, "machine", lambda: "AMD64")
+    state["stdout"] = _graph_json("fmt", "fmt/10.2.1", "/x/include", "/x/lib", ["fmt"])
+
+    conan.install(PROJECT, "fmt/10.2.1", [], tmp_path / "deploy")
+
+    profile = Path(next(a for a in calls[0] if a.startswith("-pr:h="))[6:]).read_text()
+    for line in ("os=Windows", "arch=x86_64", "compiler.libcxx=libc++", "ninja/[>=1.11]"):
+        assert line in profile
+    assert "fPIC" not in profile

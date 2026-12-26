@@ -17,7 +17,7 @@ configuration plus the resolved filesystem layout.
                                    -- omitted means a plain local directory (``add-c``'s
                                    original ``--include``/``--lib`` behavior).
     vendor-zig     : bool         Whether this project pins its own ``ziglang`` dev
-                                   dependency (``zyng new --vendor-zig``) instead of
+                                   dependency (``zyng init --vendor-zig``) instead of
                                    using the ``ziglang`` env shared across all zyng
                                    projects. Defaults to False (shared).
 
@@ -28,6 +28,10 @@ user's formatting and comments. (Generated ``setup.py`` instead uses stdlib
 
 from __future__ import annotations
 
+import os
+import platform
+import sys
+import sysconfig
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, List, Mapping, Optional
@@ -51,7 +55,8 @@ class CDependencySource:
     Attributes:
         kind: ``"conan"`` or ``"git"``.
         ref: Conan package reference, e.g. ``"fmt/10.2.1"`` (``kind == "conan"``).
-        options: Conan package options, e.g. ``["shared=False"]`` (``kind == "conan"``).
+        options: Conan package options, e.g. ``["shared=False"]``, or CMake variables
+            (``kind == "git"``).
         url: Git remote URL (``kind == "git"``).
         rev: Git ref/tag/commit to check out (``kind == "git"``).
         build: Git build recipe, e.g. ``"cmake"`` or ``"plain"`` (``kind == "git"``).
@@ -153,11 +158,13 @@ class Project:
     Attributes:
         root: Project root (directory containing ``pyproject.toml``).
         package: Import package name (``src/<package>/``).
-        modules: Cython module names (each compiled to ``<package>.<module>``).
+        modules: Cython module names found under ``src/<package>/``, dotted for
+            subpackages (each compiled to ``<package>.<module>``).
         c_dependencies: Local C/C++ dependencies from ``[tool.zyng]``
             ``c-dependencies``. Empty list means no C/C++ deps.
         vendor_zig: Whether this project pins its own ``ziglang`` dev
             dependency rather than using the env shared across projects.
+        glibc: Oldest glibc that Linux wheels must run on.
     """
 
     root: Path
@@ -165,6 +172,7 @@ class Project:
     modules: List[str] = field(default_factory=list)
     c_dependencies: List[CDependency] = field(default_factory=list)
     vendor_zig: bool = False
+    glibc: str = "2.28"
 
     @classmethod
     def find(cls, start: Optional[Path] = None) -> "Project":
@@ -194,7 +202,11 @@ class Project:
         root = Path(root).resolve()
         table = read_zyng_table(root / PYPROJECT_NAME)
         package = str(table["package"])
-        modules = [str(m) for m in table.get("modules", ["_core"])]
+        src_dir = root / "src" / package
+        modules = [
+            ".".join(path.relative_to(src_dir).with_suffix("").parts)
+            for path in sorted(src_dir.rglob("*.pyx"))
+        ]
         c_dependencies = [
             CDependency.from_mapping(dep) for dep in table.get("c-dependencies", [])
         ]
@@ -205,6 +217,7 @@ class Project:
             modules=modules,
             c_dependencies=c_dependencies,
             vendor_zig=vendor_zig,
+            glibc=str(table.get("glibc", "2.28")),
         )
 
     @property
@@ -227,9 +240,28 @@ class Project:
         """Absolute path to the project's ``lib/`` directory."""
         return self.root / "lib"
 
+    def zig_target(self, target: Optional[str] = None) -> Optional[str]:
+        """Return the zig target C/C++ dependencies must be built for.
+
+        Matches what the generated ``setup.py`` compiles the extension for, so
+        a dependency can't pull this machine's CPU or glibc into a wheel.
+
+        Args:
+            target: A triple the user asked for; only gets the glibc version.
+        """
+        if target is None:
+            if sys.platform == "darwin":
+                arch = {"arm64": "aarch64"}.get(platform.machine(), platform.machine())
+                return f"{arch}-macos.{os.environ.get('MACOSX_DEPLOYMENT_TARGET', '11.0')}"
+            if sys.platform != "linux":
+                return None
+            libc = "musl" if "musl" in (sysconfig.get_config_var("EXT_SUFFIX") or "") else "gnu"
+            target = f"{platform.machine()}-linux-{libc}"
+        return f"{target}.{self.glibc}" if target.endswith("-linux-gnu") else target
+
     def module_sources(self) -> List[Path]:
-        """Return the ``.pyx`` source paths for all configured modules."""
-        return [self.src_dir / f"{m}.pyx" for m in self.modules]
+        """Return the ``.pyx`` source paths for all modules."""
+        return [self.src_dir.joinpath(*m.split(".")).with_suffix(".pyx") for m in self.modules]
 
     def find_c_dependency(self, name: str) -> Optional[CDependency]:
         """Return the registered :class:`CDependency` named ``name``, if any."""

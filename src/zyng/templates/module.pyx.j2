@@ -10,5 +10,34 @@ def hello() -> str:
 
 
 def c_sqrt(double x) -> float:
-    """Compute a square root via libc's sqrt() — demonstrates C interop."""
+    """Compute a square root with libc's sqrt() (C interop)."""
     return sqrt(x)
+
+
+def primes(int n) -> list:
+    """Return the first ``n`` prime numbers (a typed loop)."""
+    cdef int candidate = 2
+    cdef int p
+    found = []
+    while len(found) < n:
+        for p in found:
+            if candidate % p == 0:
+                break
+        else:
+            found.append(candidate)
+        candidate += 1
+    return found
+
+
+def mean(double[::1] values) -> float:
+    """Average a contiguous buffer of doubles (a typed memoryview).
+
+    Takes ``array.array("d", ...)`` as well as a numpy array, without copying.
+    """
+    cdef double total = 0.0
+    cdef Py_ssize_t i
+    if values.shape[0] == 0:
+        raise ValueError("mean() of an empty buffer")
+    for i in range(values.shape[0]):
+        total += values[i]
+    return total / values.shape[0]

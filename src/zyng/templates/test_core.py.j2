@@ -1,19 +1,25 @@
 """Tests for the compiled Cython extension {{ package }}._core."""
 
-import math
+from array import array
 
 import pytest
 
-from {{ package }} import c_sqrt, hello
+from {{ package }} import c_sqrt, hello, mean, primes
 
 
 def test_hello_returns_string() -> None:
-    result = hello()
-    assert isinstance(result, str)
-    assert len(result) > 0
+    assert "{{ package }}" in hello()
 
 
-def test_c_sqrt_correct() -> None:
-    assert c_sqrt(4.0) == pytest.approx(2.0)
+def test_c_sqrt() -> None:
     assert c_sqrt(9.0) == pytest.approx(3.0)
-    assert c_sqrt(2.0) == pytest.approx(math.sqrt(2.0))
+
+
+def test_primes() -> None:
+    assert primes(6) == [2, 3, 5, 7, 11, 13]
+
+
+def test_mean_of_a_typed_buffer() -> None:
+    assert mean(array("d", [1.0, 2.0, 6.0])) == pytest.approx(3.0)
+    with pytest.raises(ValueError):
+        mean(array("d"))

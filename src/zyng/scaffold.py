@@ -5,10 +5,7 @@ name normalisation rules (project name -> import package slug).
 
 Template -> output mapping (relative to project root):
     pyproject.toml.j2    -> pyproject.toml
-    _zyng_build.py.j2    -> _zyng_build.py      (PEP 517 zig compiler shim)
     setup.py.j2          -> setup.py
-    setup.cfg.j2         -> setup.cfg           (forces the unix compiler class everywhere)
-    MANIFEST.in.j2       -> MANIFEST.in
     package_init.py.j2   -> src/<package>/__init__.py
     module.pyx.j2        -> src/<package>/_core.pyx
     module.pyi.j2        -> src/<package>/_core.pyi   (hand-authored stub)
@@ -25,7 +22,7 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Mapping, Optional
 
 import jinja2
 
@@ -47,25 +44,33 @@ def render_project(dest: Path, name: str, python: str, vendor_zig: bool = False)
     """
     dest = Path(dest)
     package = package_slug(name)
-    modules = [DEFAULT_MODULE]
     context: dict[str, Any] = {
         "name": name,
         "package": package,
         "python": python,
-        "modules": modules,
         "vendor_zig": vendor_zig,
     }
 
-    src_dir = dest / "src" / package
-    src_dir.mkdir(parents=True, exist_ok=True)
+    for template_name, out_path in output_paths(dest, name):
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        if template_name is None:  # zero-byte marker, no Jinja content needed
+            out_path.touch()
+            continue
+        rendered = _render(template_name, context)
+        if not rendered.endswith("\n"):
+            rendered += "\n"
+        out_path.write_text(rendered, encoding="utf-8")
 
-    # template name -> output path relative to dest
-    outputs: dict[str, Path] = {
+
+def output_paths(dest: Path, name: str) -> "list[tuple[Optional[str], Path]]":
+    """Return every file :func:`render_project` writes, as ``(template, path)``.
+
+    The template is None for zero-byte marker files.
+    """
+    src_dir = dest / "src" / package_slug(name)
+    templates = {
         "pyproject.toml.j2": dest / "pyproject.toml",
-        "_zyng_build.py.j2": dest / "_zyng_build.py",
         "setup.py.j2": dest / "setup.py",
-        "setup.cfg.j2": dest / "setup.cfg",
-        "MANIFEST.in.j2": dest / "MANIFEST.in",
         "gitignore.j2": dest / ".gitignore",
         "README.md.j2": dest / "README.md",
         "package_init.py.j2": src_dir / "__init__.py",
@@ -73,18 +78,8 @@ def render_project(dest: Path, name: str, python: str, vendor_zig: bool = False)
         "module.pyi.j2": src_dir / f"{DEFAULT_MODULE}.pyi",
         "test_core.py.j2": dest / "tests" / "test_core.py",
     }
-
-    for template_name, out_path in outputs.items():
-        out_path.parent.mkdir(parents=True, exist_ok=True)
-        rendered = _render(template_name, context)
-        if not rendered.endswith("\n"):
-            rendered += "\n"
-        out_path.write_text(rendered, encoding="utf-8")
-
-    # Zero-byte marker files -- no Jinja content needed.
-    for marker in (dest / "include" / ".gitkeep", dest / "lib" / ".gitkeep", src_dir / "py.typed"):
-        marker.parent.mkdir(parents=True, exist_ok=True)
-        marker.touch()
+    markers = [dest / "include" / ".gitkeep", dest / "lib" / ".gitkeep", src_dir / "py.typed"]
+    return [*templates.items(), *((None, marker) for marker in markers)]
 
 
 def package_slug(name: str) -> str:

@@ -11,11 +11,12 @@ The tool itself ships no compiled code.
 | `cli.py`      | Typer app + one function per command. Wiring only; delegates to the modules below. |
 | `project.py`  | Locate project root (walk up to a `pyproject.toml` with `[tool.zyng]`); load/edit `[tool.zyng]` via **tomlkit** (round-trip); `CDependency` schema. |
 | `scaffold.py` | Render `templates/*.j2` to disk; name -> package slug normalisation.            |
-| `builder.py`  | The zig compiler env contract (`zig_env`), shared-vs-vendored `ziglang` resolution (`ziglang_python`) + `build()` orchestration. |
+| `builder.py`  | What `setup.py` needs from outside (`build_env`), shared-vs-vendored `ziglang` resolution, `develop()`, `build_wheel()` and the wheel audit. |
 | `uvtool.py`   | Thin `uv ...` wrappers. **Single subprocess choke point** `_run(argv, cwd, env)`. |
 | `conan.py`    | Thin `conan ...` wrapper for `add-c`'s default (Conan) backend. `conan` is a hard `[project.dependencies]` entry, always installed alongside `zyng`. Own subprocess choke point `_run(argv, cwd)`, resolving a package's include/lib dirs and linker library names from `conan install --format=json`'s graph output. |
 | `gitdep.py`   | `add-c --git` backend: clone a repo, build it with zig via generated CMake or Autotools compiler-wrapper scripts (or skip the build for `--build plain`). Own subprocess choke point `_run(argv, cwd)`. |
 | `stubgen.py`  | `add-c`'s automatic (and standalone `zyng gen-stubs`) `.pxd` generation from vendored C headers, via the `autopxd2` CLI. `autopxd2` is a hard `[project.dependencies]` entry, always installed alongside `zyng`. Own subprocess choke point `_run(argv)`. |
+| `zigcc.py`    | `zig cc`/`c++` as a drop-in compiler (`zyng-cc` & co.): translates rejected flags, then execs zig. Stdlib only; see "The drop-in compiler shim". |
 | `toolexe.py`  | Resolves a hard dependency's console script (`conan`, `autopxd`) as a sibling of `sys.executable` instead of trusting PATH -- see "Resolving hard-dependency executables" below. |
 | `templates/`  | Real Jinja2 templates for generated projects (the developer-facing contract).  |
 
@@ -43,11 +44,9 @@ directory as a zyng project.
 ```toml
 [tool.zyng]
 package = "myproj"          # import package name -> src/<package>/
-modules = ["_core"]         # Cython modules; <m> -> src/<package>/<m>.pyx
-                            #   compiled to extension <package>.<m>
 
 vendor-zig = false          # true pins a per-project `ziglang` dev dependency
-                            #   (zyng new --vendor-zig); false (default) uses
+                            #   (zyng init --vendor-zig); false (default) uses
                             #   the ziglang env shared across all zyng projects
 
 [[tool.zyng.c-dependencies]]   # added by `zyng add-c`; zero or more entries
@@ -80,39 +79,15 @@ source = { kind = "conan", ref = "fmt/10.2.1", options = ["shared=False"] }
 
 ## Generated project layout
 
-```
-<root>/
-  pyproject.toml        build-system + [project] + [tool.zyng] + [dependency-groups]
-  _zyng_build.py        PEP 517 backend shim: forces CC/CXX/LDSHARED/AR to zig
-                         before delegating to setuptools.build_meta (`uv build` path)
-  setup.py              reads [tool.zyng], cythonizes, applies c-dependencies flags
-  MANIFEST.in
-  .gitignore
-  README.md
-  include/               headers for deps added via `zyng add-c`
-  lib/                   prebuilt libraries for deps added via `zyng add-c`
-  src/<package>/
-    __init__.py          re-exports from ._core
-    py.typed              PEP 561 typed-package marker
-    _core.pyx             Cython source -> <package>._core
-    _core.pyi              hand-authored stub, ships next to the compiled .so/.pyd
-  tests/
-    test_core.py          demonstrates calling into the compiled extension
-```
-
-Build-system requirements in the generated `pyproject.toml`:
-`["setuptools>=74.1", "cython>=3.1", "ziglang>=0.13"]`, backend `_zyng_build`
-(local, `backend-path = ["."]`). Cython >= 3.1 is required for Python 3.14
-support. This `[build-system].requires` list always includes `ziglang`
-regardless of `vendor-zig`: it's what the isolated `uv build` PEP 517 env
-uses, a separate mechanism from the dev-loop `ziglang` resolved by
-`builder.ziglang_python()` below.
+See "Your project" in the README. `setup.py` is the only build file, on the standard
+`setuptools.build_meta` backend. zyng itself cannot be the backend: the PyPI name `zyng` belongs to an
+unrelated project, so `requires = ["zyng"]` would run a stranger's code.
 
 ## Shared vs. vendored `ziglang` (`builder.ziglang_python`)
 
 `ziglang`'s wheel bundles the whole zig toolchain (compiler, full stdlib
 sources, libc headers for every target) -- ~20,000 files. Installing that into
-a brand-new per-project venv on every `zyng new`/`zyng build` is slow
+a brand-new per-project venv on every `zyng init` is slow
 regardless of uv's package cache (verified: cache-hot installs still cost
 ~13s on Windows, dominated by NTFS/AV overhead per file, vs. ~0.6s for the
 same sync without `ziglang`) -- see issue #32.
@@ -126,53 +101,50 @@ invocation used to build CC/CXX/AR:
   interpreter (`uv tool dir`/`ziglang/{Scripts,bin}/python`), installing it
   first if missing. Backslashes are normalised to forward slashes before
   embedding it in CC/CXX/AR (see below).
-- **vendored** (`zyng new --vendor-zig`): bare `"python"`, resolved by `uv
+- **vendored** (`zyng init --vendor-zig`): bare `"python"`, resolved by `uv
   run` inside the project's own venv, which then needs `ziglang` in its
   `[dependency-groups].dev` (added by the template when `vendor-zig = true`).
 
-## zig compiler env contract (`builder.zig_env`)
+## The build (`setup.py.j2`, `builder.py`)
 
-`zig_env(target=None, release=False, python="python")` returns env overrides
-merged onto `os.environ` for the `setup.py build_ext` subprocess. It points
-distutils' four compiler hooks at `ziglang`, invoked via `python` (see above):
+The generated `setup.py` owns the whole compiler setup, so `zyng develop`, `zyng build`, `uv build`
+and `pip install` compile identically. It only takes these variables, set by `builder.build_env()`:
 
-| Var        | Value                                                |
-|------------|------------------------------------------------------|
-| `CC`       | `<python> -m ziglang cc`                             |
-| `CXX`      | `<python> -m ziglang c++`                             |
-| `LDSHARED` | `<python> -m ziglang cc -shared`                      |
-| `AR`       | `<python> -m ziglang ar`                              |
-| `CFLAGS`   | `-O3` when `release` else `-O2`                      |
+| Variable | Meaning |
+|---|---|
+| `ZYNG_ZIG` | Path of the zig binary. Without it, `setup.py` uses the `ziglang` package from `[build-system].requires` |
+| `ZYNG_TARGET_ARCH` | CPU architecture to cross-build for (Linux only) |
+| `CFLAGS` | Appended to `-O2 -DNDEBUG` |
 
-- `compile_env(project, ...)` resolves `python` from `project.vendor_zig` via
-  `ziglang_python()` and is the only caller of `zig_env` that matters day to
-  day; `zig_env` itself just takes `python` as a plain string so it stays
-  testable without a `Project`.
-- **Windows path-backslash caveat:** distutils' `set_executables()` runs
-  CC/CXX/AR through `split_quoted()`, which follows Unix shell-escaping rules
-  and silently strips backslashes (`C:\Users\...\python.exe` ->
-  `C:UsersPython.exe`). Bare `"python"` (vendored) is unaffected, but the
-  shared env's absolute Windows path must have its backslashes replaced with
-  forward slashes before being embedded -- `ziglang_python()` does this, the
-  same fix `_zyng_build.py.j2` applies to `sys.executable`.
-- **Cross-compilation:** when `target` is set, `-target <triple>` is appended to
-  `CC`, `CXX`, and `LDSHARED`.
-- **macOS caveat:** distutils' default `LDSHARED` on macOS uses
-  `-bundle -undefined dynamic_lookup`, not `-shared`. Because we override
-  `LDSHARED` wholesale, the macOS override must carry `-undefined
-  dynamic_lookup` so extension symbols resolve lazily against the host
-  interpreter (`sys.platform == "darwin"` branch).
+Decisions, each one the fix for a failure that was reproduced:
 
-The same four-variable contract is used for both build paths, resolved
-differently:
-- **Dev loop** (`zyng build`): `cli.build` -> `builder.compile_env` (resolves
-  `python` via `ziglang_python(project.vendor_zig)`, then `zig_env`) ->
-  `uvtool.run(["python", "setup.py", "build_ext", "--inplace"], env=...)`.
-- **Wheels** (`uv build`): `_zyng_build.py`, declared as the project's PEP 517
-  backend, sets the same four env vars itself (using its own isolated build
-  env's `sys.executable`, independent of shared-vs-vendored) before
-  delegating every hook to `setuptools.build_meta` -- so `uv build` compiles
-  through zig with no `zyng`-specific command needed.
+- **Always an explicit target** (`x86_64-linux-gnu.2.28`). A bare `zig cc` compiles for the build
+  machine's CPU and glibc, giving wheels that crash or fail to load elsewhere. The wheel gets the
+  matching `manylinux`/`musllinux` tag, and `builder.audit_wheel()` verifies that claim.
+- **macOS 11.0 as the minimum**, unless `MACOSX_DEPLOYMENT_TARGET` says otherwise, for the same reason.
+- **Python's own flags are blanked.** They are often gcc-only (`-flto=auto`), and setuptools appends to
+  them instead of replacing them.
+- **`compiler = unix` everywhere.** On Windows setuptools would otherwise look for MSVC and ignore `CC`.
+  `MS_WIN64` is defined there because `pyconfig.h` detects 64-bit only under MSVC.
+- **Quoted zig path with forward slashes**, because setuptools splits `CC` like a shell.
+- **Everything needed goes in `Extension.depends`**, which is how headers, libraries and `.pyx` files
+  reach the sdist without a `MANIFEST.in`.
+- **`python-preference = "only-managed"`** in `[tool.uv]`: system Pythons often lack `Python.h`.
+
+`builder.develop()` compiles in place through `uv run --no-sync`; `test` and `run` call it first and put
+`src/` on `PYTHONPATH`, which avoids a slow isolated build on every edit. `builder.build_wheel()` builds in
+a temporary directory and moves files to `dist/` only if every wheel passes the audit.
+
+## The drop-in compiler shim (`zigcc.py`)
+
+`translate(argv, tool)` is a pure function: it rewrites or drops the flags `zig cc` rejects, then
+prepends defaults (`-mcpu=baseline` when no CPU or target is chosen, `-fno-sanitize=undefined`
+when no `-fsanitize=` is given). Linker arguments are filtered as one stream across `-Wl,` and
+`-Xlinker`, because an option and its value may arrive separately. The process around it handles
+the environment (`ZYNG_TARGET`), `@file` response files (replaced by a translated temp file only
+if needed), `-print-multiarch`, and finding zig. It runs once per compiled file, so it imports
+only the standard library. The wrappers for git and Conan
+dependencies go through it. A project's own `setup.py` does not need it, since it sets every flag itself.
 
 ## Resolving hard-dependency executables (`toolexe.py`)
 
@@ -240,11 +212,11 @@ zyng add-c [NAME] --git URL [--rev REV] [--build cmake|configure|plain] [--targe
          --build cmake: fails fast if there's no CMakeLists.txt
            (suggests --build configure/plain instead of a raw CMake error),
            else generates zigcc/zigcxx wrapper scripts for the compilers (POSIX
-           shell `exec <ziglang_python invocation> -m ziglang <tool> [-target
-           TRIPLE] "$@"` on Linux/macOS; a `.bat` file with `%*`/`%errorlevel%`
+           shell setting ZYNG_ZIG/ZYNG_TARGET then `exec <sys.executable> -m
+           zyng.zigcc <tool> "$@"` on Linux/macOS; a `.bat` file with `%*`
            on Windows -- CMAKE_<LANG>_COMPILER must be a single executable,
            hence the wrapper either way) plus a separate zigar wrapper *without*
-           `-target` (zig ar packs already-compiled objects and doesn't accept
+           a target (zig ar packs already-compiled objects and doesn't accept
            a target triple), then `cmake -S -B -DCMAKE_C_COMPILER=...
            -DCMAKE_AR=...` (plus `-DCMAKE_SYSTEM_NAME=`/`-DCMAKE_SYSTEM_PROCESSOR=`
            when `--target` is given, so CMake treats it as a genuine
@@ -294,27 +266,27 @@ populated `include/<name>`/`lib/<name>`. `source` only matters to `add-c`
 itself (and future re-fetch/lockfile tooling) -- once a dependency is vendored,
 Conan-, git-, and local-sourced entries look identical to the build.
 
-Only the requested package's own `cpp_info` is resolved for the Conan backend
--- a package with transitive Conan dependencies needs each of those vendored
-with their own `add-c --conan` call; see `conan.install`'s docstring.
+The Conan backend vendors the package and everything it depends on. On Linux and
+Windows it passes generated profiles (`conan._write_zig_profiles`) that build with
+the `zigcc.py` shim and libc++: ConanCenter's binaries use libstdc++ or MSVC, which
+zig's output cannot be combined with. macOS already uses libc++, so Conan's default
+profile works there.
 
 The git backend's zig wrapper scripts resolve the same shared-vs-vendored
 `ziglang` as the rest of zyng via `builder.ziglang_python(project.vendor_zig)`:
 a vendored project's bare `"python"` only resolves inside `uv run` (it needs
-that project's own venv), so the wrapper wraps it in `uv run --project <root>
---no-sync python -m ziglang <tool>`; the shared case already resolves to an
-absolute interpreter path, embedded directly.
+that project's own venv), so it is run as `uv run --project <root>
+--no-sync python`. The `ar`/`ranlib` wrappers embed that invocation (`-m
+ziglang <tool>`); for the compiler wrappers it is run once, at generation time,
+to find the zig binary they hand to `zyng.zigcc` as `ZYNG_ZIG`.
 
 `--build cmake` works natively on Windows (`.bat` wrapper + forced `Ninja`
 generator, see above); `--build configure` doesn't and says so up front rather
 than failing confusingly partway through -- GNU Autotools (autoreconf/
 configure/make) isn't a native Windows toolchain, and shimming that
 realistically means depending on MSYS2 or WSL, which undercuts zig's
-zero-system-toolchain pitch. Only hermetic unit tests exercise the Windows
-`cmake` path (wrapper-script content, cmake args, forced generator) -- there's
-no Windows host in this project's dev/CI loop to run it against for real; the
-cross-compile path (see below), by contrast, *is* verified for real, since it
-runs entirely on a Linux/macOS host.
+zero-system-toolchain pitch. CI vendors and imports real
+libraries on Windows, macOS and Linux (`tests/integration`).
 
 `--library` still has to be supplied (or defaults to `<name>`, same heuristic
 as the local-directory path) for the git backend -- unlike Conan, neither a
@@ -348,7 +320,7 @@ case.
 ## Cross-compiling a git dependency (`--target`)
 
 `zyng build --target <triple>` already cross-compiles the Cython extension
-itself (zig is a cross-compiler by construction -- `builder.zig_env` just
+itself (zig is a cross-compiler by construction -- `setup.py` just
 appends `-target <triple>` to `CC`/`CXX`/`LDSHARED`). But a C dependency
 vendored via `add-c --git` used to always be built for the host, regardless of
 what `--target` a later `zyng build` used -- linking a host-built static
@@ -357,9 +329,9 @@ library into a cross-compiled extension fails with a mismatched object format.
 specifically (Conan cross-compilation would need a real Conan cross-build
 profile, a materially bigger design piece, and remains host-only):
 
-- The triple is baked directly into the generated **compiler** wrapper
-  scripts (`zigcc`/`zigcxx`) as a fixed `-target <triple>` argument ahead of
-  the passed-through args -- every invocation the build system makes through
+- The triple is set as `ZYNG_TARGET` inside the generated **compiler** wrapper
+  scripts (`zigcc`/`zigcxx`), which `zyng.zigcc` turns into `-target <triple>`
+  when the build system passes none -- every invocation the build system makes through
   them cross-compiles automatically, with no per-build-system flag needed for
   that part. The **archiver** wrappers (`zigar`/`zigranlib`) are written
   separately, without the target -- `zig ar` operates on already-compiled
@@ -459,6 +431,6 @@ Cython has no reliable built-in `.pyi` emission for `.pyx -> .so` builds (the
 upstream `PyiWriter` PR is unmerged), and `mypy stubgen`'s runtime introspection
 of a compiled extension is unreliable for Cython signatures. `zyng` instead
 ships a hand-authored `.pyi` template (`module.pyi.j2`) matching the example
-`.pyx`'s public API. Packaging wires `package_data`/`MANIFEST.in` so the `.pyi`
+`.pyx`'s public API. Packaging wires `package_data` so the `.pyi`
 (and the `py.typed` marker) ship next to the compiled extension in both the
 in-place dev build and any built wheel -- no extra build step copies it.

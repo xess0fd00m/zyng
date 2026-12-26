@@ -22,10 +22,16 @@ dependencies = [
     "tomlkit>=0.13",
     "conan>=2.0",
     "autopxd2>=2.4",
+    "packaging>=23",
+    "auditwheel>=6.8; sys_platform == 'linux'",
 ]
 
 [project.scripts]
 zyng = "zyng.cli:app"
+zyng-cc = "zyng.zigcc:cc"
+zyng-cxx = "zyng.zigcc:cxx"
+zyng-ar = "zyng.zigcc:ar"
+zyng-ranlib = "zyng.zigcc:ranlib"
 
 [project.urls]
 Homepage = "https://github.com/xess0fd00m/zyng"
@@ -37,3 +43,7 @@ dev = [
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/zyng"]
+
+[tool.pytest.ini_options]
+addopts = "-m 'not integration'"
+markers = ["integration: builds with real libraries, needs the network"]

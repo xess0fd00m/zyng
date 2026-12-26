@@ -1,7 +1,6 @@
 [build-system]
-requires = ["setuptools>=74.1", "cython>=3.1", "ziglang>=0.13", 'tomli; python_version < "3.11"']
-build-backend = "_zyng_build"
-backend-path = ["."]
+requires = ["setuptools>=77", "cython>=3.1", "ziglang>=0.13", 'tomli; python_version < "3.11"']
+build-backend = "setuptools.build_meta"
 
 [project]
 name = "{{ name }}"
@@ -13,9 +12,19 @@ dependencies = []
 
 [tool.zyng]
 package = "{{ package }}"
-modules = [{% for m in modules %}"{{ m }}"{% if not loop.last %}, {% endif %}{% endfor %}]
 c-dependencies = []
 vendor-zig = {{ "true" if vendor_zig else "false" }}
+
+[tool.uv]
+# System Pythons often lack the C headers needed to compile extensions.
+python-preference = "only-managed"
+# Lets `uv run` / `uv sync` notice source changes and recompile.
+cache-keys = [
+    { file = "pyproject.toml" },
+    { file = "setup.py" },
+    { file = "src/**/*.{pyx,pxd,pxi,c,cpp,h,hpp}" },
+    { file = "{include,lib}/**/*" },
+]
 
 [dependency-groups]
 dev = [
@@ -23,6 +32,6 @@ dev = [
 {%- if vendor_zig %}
     "ziglang>=0.13",
 {%- endif %}
-    "setuptools>=74.1",
+    "setuptools>=77",
     "pytest>=8.0",
 ]

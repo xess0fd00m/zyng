@@ -2,13 +2,13 @@
 
 Builds go through zig -- the same guarantee ``zyng build`` gives the Cython
 extension itself, no system gcc/clang/MSVC -- by pointing the build system's
-compiler hooks at tiny generated wrapper scripts that ``exec``/invoke the same
-``<python> -m ziglang <tool>`` invocation :func:`zyng.builder.zig_env` uses,
-resolved via :func:`zyng.builder.ziglang_python` so shared-vs-vendored
-``ziglang`` works identically to the rest of zyng. CMake requires
-``CMAKE_<LANG>_COMPILER`` to be a single executable (no embedded arguments),
-which is why a wrapper script is needed at all -- verified empirically:
-passing ``"<python> -m ziglang cc"`` directly is not accepted.
+compiler hooks at tiny generated wrapper scripts. The C/C++ compiler wrappers
+run :mod:`zyng.zigcc` (which translates flags ``zig cc`` rejects); ``ar`` and
+``ranlib`` run ``<python> -m ziglang <tool>``. Shared-vs-vendored ``ziglang``
+is resolved via :func:`zyng.builder.ziglang_python`, identically to the rest of
+zyng. CMake requires ``CMAKE_<LANG>_COMPILER`` to be a single executable (no
+embedded arguments), which is why a wrapper script is needed at all -- verified
+empirically: passing ``"<python> -m ziglang cc"`` directly is not accepted.
 
 ``--build cmake`` works natively on Windows too (a ``.bat`` wrapper instead of
 a POSIX shell script, plus forcing CMake's ``Ninja`` generator since zig cc/ar
@@ -117,46 +117,73 @@ def _ziglang_invocation_prefix(project: Project) -> List[str]:
     return [python]
 
 
+def _zig_path(project: Project) -> str:
+    """Return the path of the zig binary in ``project``'s ``ziglang`` (shared or vendored)."""
+    code = "import os, ziglang; print(os.path.dirname(ziglang.__file__))"
+    argv = [*_ziglang_invocation_prefix(project), "-c", code]
+    try:
+        proc = subprocess.run(argv, check=True, capture_output=True, text=True)
+    except (OSError, subprocess.CalledProcessError) as exc:
+        detail = (getattr(exc, "stderr", None) or str(exc)).strip()
+        raise RuntimeError(f"couldn't locate zig in the ziglang package: {detail}") from exc
+    exe = "zig.exe" if sys.platform == "win32" else "zig"
+    return str(Path(proc.stdout.strip()) / exe)
+
+
 def _write_wrapper_script(
-    dest: Path, argv_prefix: Sequence[str], subcommand: str, target: Optional[str] = None
+    dest: Path, argv: Sequence[str], env: Optional[Dict[str, str]] = None
 ) -> Path:
-    """Write a wrapper script at (or near) ``dest`` invoking ``<argv_prefix> -m ziglang <subcommand>``.
+    """Write a wrapper script at (or near) ``dest`` running ``argv`` plus its own arguments.
 
     POSIX shell (``exec``) on Linux/macOS; a ``.bat`` file (forwarding args and
     the exit code, since batch can't ``exec``-replace the process) on Windows.
-    ``target``, if given, is baked in as a fixed ``-target <triple>`` argument
-    ahead of the passed-through args, so every invocation the build system
-    makes through this wrapper cross-compiles automatically.
+    ``env`` is set inside the script, so it holds however the build system
+    calls the wrapper.
 
     Returns the actual path written (``dest`` plus ``.bat`` on Windows).
     """
-    quoted_prefix = " ".join(shlex.quote(str(a)) for a in argv_prefix)
-    target_args = f" -target {target}" if target else ""
+    env = env or {}
     if sys.platform == "win32":
         dest = dest.with_name(dest.name + ".bat")
-        dest.write_text(
-            f"@echo off\r\n{quoted_prefix} -m ziglang {subcommand}{target_args} %*\r\n"
-        )
+        lines = ["@echo off", "setlocal"]
+        lines += [f'set "{key}={value}"' for key, value in env.items()]
+        lines.append(f"{subprocess.list2cmdline([str(a) for a in argv])} %*")
+        dest.write_bytes("".join(f"{line}\r\n" for line in lines).encode())
         return dest
-    dest.write_text(f'#!/bin/sh\nexec {quoted_prefix} -m ziglang {subcommand}{target_args} "$@"\n')
+    lines = ["#!/bin/sh"]
+    lines += [f"export {key}={shlex.quote(value)}" for key, value in env.items()]
+    lines.append(f'exec {" ".join(shlex.quote(str(a)) for a in argv)} "$@"')
+    dest.write_text("\n".join(lines) + "\n")
     mode = dest.stat().st_mode
     dest.chmod(mode | stat.S_IEXEC | stat.S_IXGRP | stat.S_IXOTH)
     return dest
 
 
-def _write_zig_wrappers(
+def write_zig_wrappers(
     project: Project, wrappers_dir: Path, tools: Dict[str, str], target: Optional[str] = None
 ) -> Dict[str, Path]:
-    """Write one wrapper script per ``{key: ziglang-subcommand}`` in ``tools``.
+    """Write one wrapper script per ``{key: zig-subcommand}`` in ``tools``.
+
+    ``cc``/``c++`` go through :mod:`zyng.zigcc`, which translates the flags zig
+    rejects and applies ``target``; ``ar``/``ranlib`` run zig directly and
+    take no target.
 
     Returns a ``{key: wrapper_path}`` mapping, e.g. ``{"cc": .../zigcc}``.
     """
     wrappers_dir.mkdir(parents=True, exist_ok=True)
-    prefix = _ziglang_invocation_prefix(project)
     paths = {}
+    compilers = {"cc", "c++"} & set(tools.values())
+    zig = _zig_path(project) if compilers else ""
     for key, subcommand in tools.items():
-        dest = wrappers_dir / f"zig{key}"
-        paths[key] = _write_wrapper_script(dest, prefix, subcommand, target=target)
+        if subcommand in ("cc", "c++"):
+            argv = [sys.executable, "-m", "zyng.zigcc", subcommand]
+            # ZYNG_TARGET is set even when empty, so an inherited one can't
+            # silently cross-compile a build meant for the host.
+            env = {"ZYNG_ZIG": zig, "ZYNG_TARGET": target or "", "ZYNG_CC_NO_WERROR": "1"}
+        else:
+            argv = [*_ziglang_invocation_prefix(project), "-m", "ziglang", subcommand]
+            env = {}
+        paths[key] = _write_wrapper_script(wrappers_dir / f"zig{key}", argv, env)
     return paths
 
 
@@ -222,7 +249,11 @@ def clone(url: str, rev: Optional[str], dest: Path) -> None:
 
 
 def _build_cmake(
-    project: Project, clone_dir: Path, install_dir: Path, target: Optional[str] = None
+    project: Project,
+    clone_dir: Path,
+    install_dir: Path,
+    target: Optional[str] = None,
+    options: Sequence[str] = (),
 ) -> None:
     """Configure/build/install ``clone_dir`` with CMake, compiled with zig.
 
@@ -241,8 +272,10 @@ def _build_cmake(
     # -target only applies to the compilers -- zig ar just packs already-compiled
     # objects into an archive and doesn't accept (or need) a target triple.
     wrappers_dir = clone_dir.parent / f"{clone_dir.name}-zig-wrappers"
-    wrappers = _write_zig_wrappers(project, wrappers_dir, {"cc": "cc", "cxx": "c++"}, target=target)
-    wrappers.update(_write_zig_wrappers(project, wrappers_dir, {"ar": "ar"}))
+    wrappers = write_zig_wrappers(
+        project, wrappers_dir, {"cc": "cc", "cxx": "c++"}, target=project.zig_target(target)
+    )
+    wrappers.update(write_zig_wrappers(project, wrappers_dir, {"ar": "ar"}))
 
     build_dir = clone_dir.parent / f"{clone_dir.name}-build"
     cmake_args = [
@@ -256,7 +289,11 @@ def _build_cmake(
         f"-DCMAKE_AR={wrappers['ar']}",
         f"-DCMAKE_INSTALL_PREFIX={install_dir}",
         "-DCMAKE_BUILD_TYPE=Release",
+        # CMake 4 refuses projects that declare support for CMake < 3.5.
+        "-DCMAKE_POLICY_VERSION_MINIMUM=3.5",
         "-DBUILD_SHARED_LIBS=OFF",
+        "-DBUILD_TESTING=OFF",
+        *(f"-D{option}" for option in options),
     ]
     if target:
         # Puts CMake in proper cross-compiling mode (CMAKE_CROSSCOMPILING=TRUE),
@@ -332,8 +369,10 @@ def _build_configure(
     # -target only applies to the compilers -- zig ar/ranlib just operate on
     # already-compiled objects and don't accept (or need) a target triple.
     wrappers_dir = clone_dir.parent / f"{clone_dir.name}-zig-wrappers"
-    wrappers = _write_zig_wrappers(project, wrappers_dir, {"cc": "cc", "cxx": "c++"}, target=target)
-    wrappers.update(_write_zig_wrappers(project, wrappers_dir, {"ar": "ar", "ranlib": "ranlib"}))
+    wrappers = write_zig_wrappers(
+        project, wrappers_dir, {"cc": "cc", "cxx": "c++"}, target=project.zig_target(target)
+    )
+    wrappers.update(write_zig_wrappers(project, wrappers_dir, {"ar": "ar", "ranlib": "ranlib"}))
 
     configure_args = [
         str(configure),
@@ -370,6 +409,7 @@ def fetch_and_build(
     clone_dir: Path,
     install_dir: Path,
     target: Optional[str] = None,
+    cmake_options: Sequence[str] = (),
 ) -> GitDependency:
     """Clone ``url``, optionally build it with zig, and resolve include/lib dirs.
 
@@ -394,6 +434,7 @@ def fetch_and_build(
             recipe) or ``--host=`` (configure recipe, via a small zig-triple
             -> GNU-triple table). Meaningless with ``"plain"`` (nothing gets
             compiled) -- rejected as an error rather than silently ignored.
+        cmake_options: CMake variables to set, as ``NAME=VALUE``.
 
     Returns:
         The resolved include/lib directories (None for either that isn't
@@ -423,6 +464,9 @@ def fetch_and_build(
         build_recipe = _detect_build_recipe(clone_dir)
         _reject_configure_on_windows(build_recipe)
 
+    if cmake_options and build_recipe != "cmake":
+        raise RuntimeError(f"--cmake-option only applies to CMake projects, not {build_recipe!r}.")
+
     if build_recipe == "plain":
         if target is not None:
             raise RuntimeError(
@@ -439,7 +483,7 @@ def fetch_and_build(
     if build_recipe == "configure":
         _build_configure(project, clone_dir, install_dir, target=target)
     else:
-        _build_cmake(project, clone_dir, install_dir, target=target)
+        _build_cmake(project, clone_dir, install_dir, target=target, options=cmake_options)
 
     include, lib = _resolve_install_dirs(install_dir)
     return GitDependency(include=include, lib=lib, build_recipe=build_recipe)

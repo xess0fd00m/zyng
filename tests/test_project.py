@@ -172,3 +172,28 @@ def test_local_dependency_has_no_source_after_round_trip(tmp_path: Path) -> None
     zlib = project.find_c_dependency("zlib")
     assert zlib is not None
     assert zlib.source is None
+
+
+def test_project_load_discovers_modules_in_subpackages(tmp_path: Path) -> None:
+    _make_project(tmp_path)
+    (tmp_path / "src/demo/sub").mkdir()
+    (tmp_path / "src/demo/sub/_extra.pyx").write_text("")
+    project = Project.load(tmp_path)
+    assert project.modules == ["_core", "sub._extra"]
+    assert all(path.is_file() for path in project.module_sources())
+
+
+def test_zig_target_pins_glibc_and_leaves_other_targets_alone(monkeypatch) -> None:
+    project = Project(root=Path("/p"), package="p", glibc="2.17")
+    monkeypatch.setattr("sys.platform", "linux")
+    monkeypatch.setattr("platform.machine", lambda: "x86_64")
+    monkeypatch.setattr("sysconfig.get_config_var", lambda name: ".cpython-312-x86_64-linux-gnu.so")
+    assert project.zig_target() == "x86_64-linux-gnu.2.17"
+    assert project.zig_target("aarch64-linux-gnu") == "aarch64-linux-gnu.2.17"
+    assert project.zig_target("x86_64-windows-gnu") == "x86_64-windows-gnu"
+    monkeypatch.setattr("sys.platform", "win32")
+    assert project.zig_target() is None
+    monkeypatch.setattr("sys.platform", "darwin")
+    monkeypatch.setattr("platform.machine", lambda: "arm64")
+    monkeypatch.delenv("MACOSX_DEPLOYMENT_TARGET", raising=False)
+    assert project.zig_target() == "aarch64-macos.11.0"

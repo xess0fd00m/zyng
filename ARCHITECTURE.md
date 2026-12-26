@@ -15,16 +15,15 @@ The tool itself ships no compiled code.
 | `uvtool.py`   | Thin `uv ...` wrappers. **Single subprocess choke point** `_run(argv, cwd, env)`. |
 | `conan.py`    | Thin `conan ...` wrapper for `add-c`'s default (Conan) backend. `conan` is a hard `[project.dependencies]` entry, always installed alongside `zyng`. Own subprocess choke point `_run(argv, cwd)`, resolving a package's include/lib dirs and linker library names from `conan install --format=json`'s graph output. |
 | `gitdep.py`   | `add-c --git` backend: clone a repo, build it with zig via generated CMake or Autotools compiler-wrapper scripts (or skip the build for `--build plain`). Own subprocess choke point `_run(argv, cwd)`. |
-| `stubgen.py`  | `add-c`'s automatic (and standalone `zyng gen-stubs`) `.pxd` generation from vendored C headers, via the `autopxd2` CLI. `autopxd2` is a hard `[project.dependencies]` entry, always installed alongside `zyng`. Own subprocess choke point `_run(argv)`. |
+| `stubgen.py`  | Generates a library's Cython declarations (`.pxd`) from its headers, for `add-c` and `gen-stubs`, using zig's clang. |
 | `zigcc.py`    | `zig cc`/`c++` as a drop-in compiler (`zyng-cc` & co.): translates rejected flags, then execs zig. Stdlib only; see "The drop-in compiler shim". |
-| `toolexe.py`  | Resolves a hard dependency's console script (`conan`, `autopxd`) as a sibling of `sys.executable` instead of trusting PATH -- see "Resolving hard-dependency executables" below. |
+| `toolexe.py`  | Resolves a hard dependency's console script (`conan`) as a sibling of `sys.executable` instead of trusting PATH -- see "Resolving hard-dependency executables" below. |
 | `templates/`  | Real Jinja2 templates for generated projects (the developer-facing contract).  |
 
 Dependency direction: `cli` -> {`scaffold`, `project`, `builder`, `conan`,
-`gitdep`, `stubgen`}; `conan`/`stubgen` -> `toolexe`; all `uv` shell-outs
+`gitdep`, `stubgen`}; `conan` -> `toolexe`; all `uv` shell-outs
 route through `uvtool._run`, all `conan` shell-outs through `conan._run`, all
-`git`/`cmake` shell-outs through `gitdep._run`, all `autopxd` shell-outs
-through `stubgen._run`. `builder` depends on `project`; `gitdep` depends on
+`git`/`cmake` shell-outs through `gitdep._run`. `builder` depends on `project`; `gitdep` depends on
 `builder` (to resolve the same shared-vs-vendored `ziglang` as everything
 else); nothing depends on `cli`.
 C/C++ dependencies (`zyng add-c`) come from Conan by default (a bare positional
@@ -167,8 +166,7 @@ interpreter's venv lives alongside its own `python`, whether that venv is a
 `uv tool install` isolate or a project's own `.venv` where PATH already
 happened to cover it), falling back to the bare name -- today's PATH-lookup
 behavior -- if no such sibling exists (e.g. running from an unpackaged source
-checkout). Both `conan.py` (`CONAN = toolexe.resolve("conan")`) and
-`stubgen.py` (`AUTOPXD = toolexe.resolve("autopxd")`) call this once at
+checkout). `conan.py` (`CONAN = toolexe.resolve("conan")`) calls this once at
 import time; any future hard-dependency wrapper should do the same rather
 than hand-rolling its own PATH assumption.
 
@@ -247,8 +245,7 @@ zyng add-c [NAME] --git URL [--rev REV] [--build cmake|configure|plain] [--targe
 
 All three backends then:
     -> stubgen.generate(): generates include/<name>/<name>.pxd (warns, does
-       not fail add-c, if generation fails -- e.g. autopxd2 can't parse an
-       unusual header -- see "Header stub generation" below)
+       not fail add-c, if that is not possible -- see "Header stub generation" below)
 
 .pyx ──cythonize (setup.py, include_dirs/library_dirs/libraries + include_path
        from [[tool.zyng.c-dependencies]])──▶ .c ──zig cc (CC/LDSHARED env)──▶ .so/.pyd
@@ -368,63 +365,33 @@ ARM aarch64` code, not host x86_64.
 
 ## Header stub generation (`stubgen.py`, `zyng gen-stubs`)
 
-`add-c` (and standalone `zyng gen-stubs <name> [--header FILE]`, for
-regenerating after a header changes) generates `include/<name>/<name>.pxd`
-from a dependency's vendored headers via the `autopxd2` CLI -- a hard
-`[project.dependencies]` entry of zyng itself, always installed alongside it
-(unlike `conan`/`git`/`cmake`, which stay external tools the `add-c` backends
-that need them shell out to), so a project's own `.pyx` can `cimport <name>`
-immediately with no separate install step.
+`add-c` and `gen-stubs` write `include/<name>/<module>.pxd` from the library's main header:
 
-Three things worth recording about how this landed, each verified rather than
-assumed:
+```
+default_header()      which header: known names, then the library's name, then the only one
+  -> _read_ast()      zig cc|c++ -fsyntax-only -Xclang -ast-dump=json, .h as C first, then C++
+  -> _Writer.visit()  declarations -> Cython; what has no equivalent goes to `skipped`
+  -> _read_constants() zig cc|c++ -E -dD, because macros are not in the AST
+  -> _check()         cythonize a module that cimports it; drop what Cython rejects
+```
 
-- **Output location needed a build-system fix.** `<name>.pxd` lives inside
-  `include/<name>/`, alongside the vendored headers, rather than under
-  `src/<package>/`. That directory is already an `Extension.include_dirs`
-  entry for this dependency -- but `include_dirs` only reaches the *C
-  compiler's* `-I` flags, not Cython's separate `cimport`/`.pxd` search path
-  (confirmed empirically: a `cimport` failed with `'<name>.pxd' not found`
-  until `setup.py.j2`'s `cythonize()` call was given `include_path=
-  include_dirs` explicitly -- it previously called `cythonize(extensions,
-  language_level="3")` with no `include_path` at all). With that fix, no
-  further wiring is needed: the same list already assembled for
-  `include_dirs` doubles as the cimport search path.
-- **No `.pyi` is generated**, despite the tracking issue asking for "both
-  `.pxd` and `.pyi`" -- a `cdef extern from` declaration in a `.pxd` isn't
-  Python-callable at all without a hand-written `def`/`cpdef` wrapper `.pyx`,
-  whose API surface zyng has no way to predict. A `.pyi` for the raw header
-  would describe a Python API that doesn't exist. The hand-authored `.pyi`
-  convention below is unaffected -- it still applies to whatever wrapper
-  module you write on top of the generated `.pxd`.
-- **No new `[tool.zyng]` bookkeeping for "has generated stubs".** Because the
-  `.pxd` lives inside `include/<name>/`, `zyng remove-c`'s existing
-  `rmtree(include/<name>)` already cleans it up; tracking it separately would
-  be redundant.
-- **autopxd2's own `autopxd.stubs.*` imports needed vendoring in.** For any
-  header that transitively touches a handful of system headers (e.g.
-  `<stdarg.h>` for `va_list` -- zlib's own headers pull this in via
-  `<stdio.h>`'s `gz*printf`; not zlib-specific, most real-world C libraries
-  hit at least one of these), autopxd2 auto-imports a small helper `.pxd`
-  from its own bundled `autopxd.stubs` package. That package is only
-  importable from *zyng's own* environment, never a generated project's --
-  cimporting the generated `.pxd` as-is from the project it was generated
-  into failed with `'autopxd/stubs/stdarg.pxd' not found` (confirmed against
-  a real `zyng add-c zlib/1.3.1` + `cimport zlib`). `stubgen.generate()` now
-  rewrites `from autopxd.stubs.X cimport ...` to `from _autopxd_stubs.X
-  cimport ...` and copies just the referenced stub file(s) into
-  `include/<name>/_autopxd_stubs/` -- already on the project's Cython
-  `include_path`, so no `setup.py.j2` change was needed this time, unlike the
-  output-location fix above.
-
-`autopxd2` prefers a libclang backend for accurate types; without `libclang`
-installed it falls back to a legacy `pycparser` backend, whose warning
-(`stubgen._run` deliberately does not capture/suppress `autopxd`'s stderr) can
-matter: verified against a real `/usr/include/zlib.h`, the pycparser fallback
-collapses fixed-width and `size_t` typedefs pulled in transitively from
-`<stdint.h>` to plain `ctypedef int` -- correct for a dependency's own
-straightforward declarations, but a real fidelity gap for anything relying on
-one of those affected types directly.
+- **zig reads the headers.** It is always installed and is the compiler that builds the extension, so
+  target, system headers and flags (`-DNDEBUG` hides some of sqlite's functions) agree. zyng used
+  autopxd2 before: without libclang its newer versions write an empty file and report success.
+- **zig's exit code is useless here.** With `-fsyntax-only` it complains that it cannot rename the
+  object file. `_errors()` ignores that line and treats any other `error:` as real.
+- **The dump is streamed.** One C++ standard header makes it 300 MB. `_top_level_nodes()` skips nodes
+  from outside the library without parsing them. clang prints a file name only when it changes, so
+  the names inside skipped nodes still have to be followed.
+- **`language = c++` is in the `.pxd`.** Cython applies it to every module that cimports the file.
+- **System typedefs** such as `off_t` are declared as some number type. For `extern` typedefs Cython
+  leaves the size to the C compiler, so the file stays portable.
+- **Never an empty success.** No usable declaration is an error; `add-c` turns it into a warning,
+  since the library itself was added.
+- **Location.** `include/<name>/` is on Cython's search path through `include_path` in `setup.py`
+  (`include_dirs` only reaches the C compiler), and `remove-c` deletes it with the library.
+- **No `.pyi`.** A `cdef extern` declaration is not visible from Python, so there is nothing to
+  describe until the project wraps it.
 
 ## Stub (`.pyi`) generation
 

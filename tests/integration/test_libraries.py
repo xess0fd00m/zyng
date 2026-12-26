@@ -13,12 +13,15 @@ import pytest
 
 pytestmark = pytest.mark.integration
 
+# No declarations and no ``language = c++`` anywhere: add-c provides them.
 _CJSON_PYX = """\
-cdef extern from "cjson/cJSON.h":
-    const char* cJSON_Version()
+from cjson cimport cJSON, cJSON_Delete, cJSON_IsNumber, cJSON_Parse, cJSON_Version
 
 
 def version():
+    cdef cJSON* number = cJSON_Parse(b"42")
+    assert cJSON_IsNumber(number) and number.valueint == 42
+    cJSON_Delete(number)
     return cJSON_Version()
 """
 
@@ -159,39 +162,85 @@ def test_conan_c_library(tmp_path: Path) -> None:
 
 def test_conan_cpp_library(tmp_path: Path) -> None:
     pyx = """\
-# distutils: language = c++
-
-from libcpp.string cimport string
-
-cdef extern from *:
-    \"\"\"
-    #include <string>
-    #include <fmt/core.h>
-    static std::string f(int x) { return fmt::format("v={}", x); }
-    \"\"\"
-    string f(int x)
+from fmt cimport format
 
 
 def go(int x):
-    return f(x)
+    return format("{}={}", b"v", x)
 """
     project = new_project(tmp_path, pyx)
     ok(zyng("add-c", "fmt/10.2.1", cwd=project))
     check_wheel(project, 'import demo._core as c; assert c.go(4) == b"v=4"')
 
 
+def test_generated_declarations_for_a_cpp_class(tmp_path: Path) -> None:
+    pyx = """\
+from my_shop cimport Cart, Item, Kind, LIMIT, tax, twice
+
+
+def go():
+    cdef Cart cart
+    cdef Item item
+    item.id, item.price = 1, 2.5
+    cart.add(item)
+    cart.add(item)
+    assert cart.name() == b"cart" and Cart.count() == 7
+    assert cart.total() == 5 and tax(10) == 2 and tax(10, 0.5) == 5
+    assert twice[int](4) == 8 and LIMIT == 12 and <int>Kind.B == 1
+    try:
+        cart.fail()
+    except RuntimeError as exc:
+        return str(exc)
+"""
+    include = tmp_path / "include"
+    include.mkdir()
+    (include / "shop.hpp").write_text(
+        """\
+#pragma once
+#include <stdexcept>
+#include <string>
+#include <vector>
+#define LIMIT (3 << 2)
+namespace shop {
+enum class Kind { A, B };
+struct Item { int id; double price; };
+class Cart {
+ public:
+  Cart() = default;
+  void add(const Item& item) { items_.push_back(item); }
+  double total() const { double t = 0; for (auto& i : items_) t += i.price; return t; }
+  std::string name() const { return "cart"; }
+  static int count() { return 7; }
+  void fail() { throw std::runtime_error("empty"); }
+ private:
+  std::vector<Item> items_;
+};
+inline double tax(double value, double rate = 0.2) { return value * rate; }
+template <class T> T twice(T value) { return value + value; }
+}
+""",
+        encoding="utf-8",
+    )
+    project = new_project(tmp_path, pyx)
+    ok(zyng("add-c", "my-shop", "--include", str(include), cwd=project))
+    check_wheel(project, 'import demo._core as c; assert c.go() == "empty"')
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="its libjpeg needs Autotools")
 def test_conan_library_with_many_dependencies(tmp_path: Path) -> None:
     # Autotools and CMake builds, and libraries that several others share.
     pyx = """\
-cdef extern from "tiffio.h":
-    const char* TIFFGetVersion()
-    int TIFFIsCODECConfigured(unsigned short codec)
+from libtiff cimport (
+    COMPRESSION_ADOBE_DEFLATE, COMPRESSION_JPEG, COMPRESSION_LZMA, COMPRESSION_LZW,
+    TIFFGetVersion, TIFFIsCODECConfigured,
+)
 
 
 def check():
     assert b"4.6.0" in TIFFGetVersion()
-    for codec in (5, 7, 8, 34925):  # lzw, jpeg, deflate, lzma
+    for codec in (
+        COMPRESSION_LZW, COMPRESSION_JPEG, COMPRESSION_ADOBE_DEFLATE, COMPRESSION_LZMA
+    ):
         assert TIFFIsCODECConfigured(codec), codec
 """
     project = new_project(tmp_path, pyx)

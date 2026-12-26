@@ -1,7 +1,7 @@
 """Resolve a hard dependency's console script without relying on PATH.
 
-``conan``/``autopxd2`` are hard ``[project.dependencies]`` of zyng itself
-(see ``conan.py``/``stubgen.py``), installed into the *same* venv as zyng --
+``conan`` is a hard ``[project.dependencies]`` entry of zyng itself (see
+``conan.py``), installed into the *same* venv as zyng --
 but that venv's own ``bin``/``Scripts`` directory isn't necessarily on the
 user's PATH. Notably, ``uv tool install zyng`` creates an isolated venv for
 zyng and only publishes zyng's own entry point to ``~/.local/bin``; a

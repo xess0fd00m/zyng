@@ -151,9 +151,15 @@ def _clang(
 
 
 def _errors(stderr: str) -> List[str]:
-    """Return the compiler's errors, without zig's about having no object file."""
+    """Return the compiler's errors, without zig's about having no object file.
+
+    That one is ``error: FileNotFound`` up to zig 0.16 and ``error: failed to
+    rename ...: FileNotFound`` since; clang says ``file not found``.
+    """
     return [
-        line for line in stderr.splitlines() if "error:" in line and "failed to rename" not in line
+        line
+        for line in stderr.splitlines()
+        if "error:" in line and not line.rstrip().endswith("FileNotFound")
     ]
 
 
@@ -225,7 +231,8 @@ def _top_level_nodes(dump: IO[bytes], include_dir: Path) -> Iterator[dict]:
 
 def _read_ast(argv: Sequence[str], include_dir: Path, cwd: Path) -> Tuple[List[dict], List[str]]:
     """Return the header's top-level declarations and the compiler's errors."""
-    command = [*argv, "-fsyntax-only", "-Xclang", "-ast-dump=json"]
+    # -c, or some zig versions go on to build libc++ for linking.
+    command = [*argv, "-c", "-o", "stub.o", "-Xclang", "-ast-dump=json"]
     # stderr goes to a file: a second pipe could fill up and block the first.
     with open(cwd / "stderr.txt", "w+", encoding="utf-8", errors="replace") as stderr:
         process = subprocess.Popen(

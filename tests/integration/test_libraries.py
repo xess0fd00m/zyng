@@ -11,6 +11,8 @@ from pathlib import Path
 
 import pytest
 
+from zyng import stubgen
+
 pytestmark = pytest.mark.integration
 
 # No declarations and no ``language = c++`` anywhere: add-c provides them.
@@ -224,6 +226,25 @@ template <class T> T twice(T value) { return value + value; }
     project = new_project(tmp_path, pyx)
     ok(zyng("add-c", "my-shop", "--include", str(include), cwd=project))
     check_wheel(project, 'import demo._core as c; assert c.go() == "empty"')
+
+
+@pytest.mark.parametrize("version", ["0.13.0", "0.14.1", "0.15.2", "0.16.0"])
+def test_declarations_with_older_zig(tmp_path: Path, version: str) -> None:
+    code = "import os, ziglang; print(os.path.dirname(ziglang.__file__))"
+    package = f"ziglang=={version}"
+    found = ok(
+        subprocess.run(
+            ["uv", "run", "-q", "--no-project", "--with", package, "python", "-c", code],
+            capture_output=True, text=True, timeout=900,
+        )
+    )  # fmt: skip
+    zig = Path(found.stdout.strip()) / ("zig.exe" if sys.platform == "win32" else "zig")
+    (tmp_path / "a.h").write_text("#include <stdio.h>\nint one(FILE *);\n")
+    (tmp_path / "b.hpp").write_text("#include <string>\nstd::string two();\n")
+    c = stubgen.generate([str(zig)], tmp_path, "a")
+    cpp = stubgen.generate([str(zig)], tmp_path, "b")
+    assert "int one(FILE*)" in c.path.read_text()
+    assert "string two() except +" in cpp.path.read_text()
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="its libjpeg needs Autotools")

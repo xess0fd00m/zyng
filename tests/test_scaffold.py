@@ -118,8 +118,16 @@ def test_setup_py_compiles_with_zig_for_a_portable_linux_target(demo, monkeypatc
     assert env["ARFLAGS"] == "rcs"
     assert env["CFLAGS"] == "-O2 -DNDEBUG -O3"
     assert captured["options"]["bdist_wheel"] == {"plat_name": "manylinux_2_28_x86_64"}
+    assert env["CXXFLAGS"] == env["CFLAGS"]  # what setuptools reads for C++
     # the host Python's own (often gcc-only) flags are dropped
     assert config["CFLAGS"] == config["LDFLAGS"] == ""
+
+
+def test_cxxflags_replace_cflags_for_cpp_and_debug_info_is_kept(demo, monkeypatch) -> None:
+    _, env, _ = _run_setup(demo, monkeypatch, env={"CFLAGS": "-DC", "CXXFLAGS": "-g"})
+    assert env["CFLAGS"] == "-O2 -DNDEBUG -DC"
+    assert env["CXXFLAGS"] == "-O2 -DNDEBUG -g"
+    assert "-Wl,-s" not in env["LDCXXSHARED"]
 
 
 @pytest.mark.parametrize(

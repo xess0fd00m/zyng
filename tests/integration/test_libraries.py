@@ -110,6 +110,9 @@ from libcpp.vector cimport vector
 cdef extern from *:
     \"\"\"
     #include <stdexcept>
+    #ifndef __OPTIMIZE__
+    #error "C++ modules must be compiled with optimisation"
+    #endif
     int add(int a, int b);
     static int boom() { throw std::runtime_error("boom"); }
     \"\"\"

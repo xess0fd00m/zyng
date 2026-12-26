@@ -139,6 +139,8 @@ def build_env(
         env["ZYNG_TARGET_ARCH"] = _target_arch(target)
     if release:
         env["CFLAGS"] = " ".join(filter(None, ["-O3", os.environ.get("CFLAGS")]))
+        if "CXXFLAGS" in os.environ:  # otherwise C++ modules use CFLAGS too
+            env["CXXFLAGS"] = f"-O3 {os.environ['CXXFLAGS']}".strip()
     if not project.vendor_zig:
         env["ZYNG_ZIG"] = str(zig_binary())
     return env

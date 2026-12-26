@@ -1398,3 +1398,46 @@ def test_add_c_cmake_options_are_passed_and_recorded(tmp_path, monkeypatch) -> N
     result = runner.invoke(app, ["add-c", "zlib/1.3.1", "--cmake-option", "TESTS=OFF"])
     assert result.exit_code == 1
     assert "only applies with --git" in result.output
+
+
+# --- .pyi generation ---------------------------------------------------------
+
+
+def test_pyi_follows_the_pyx(tmp_path, monkeypatch, recorder, stub_calls) -> None:
+    monkeypatch.chdir(tmp_path)
+    result = runner.invoke(app, ["init", "demo", "--no-sync", "--no-git"])
+    assert result.exit_code == 0, result.output
+    project = tmp_path / "demo"
+    monkeypatch.chdir(project)
+    source, stub = project / "src/demo/_core.pyx", project / "src/demo/_core.pyi"
+    assert "def hello() -> str" in stub.read_text()
+
+    include = tmp_path / "lib_include"
+    include.mkdir()
+    (include / "x.h").write_text("")
+    commands = [
+        ["develop"],
+        ["run", "python", "-V"],
+        ["test"],
+        ["add-c", "x", "--include", str(include)],
+    ]
+    for number, command in enumerate(commands):
+        source.write_text(f"def f{number}(int a): return a\n")
+        result = runner.invoke(app, command)
+        assert result.exit_code == 0, result.output
+        assert f"def f{number}(a: int) -> Any: ..." in stub.read_text(), command
+        assert "_core.pyi" in result.output
+
+    stub.write_text("def mine() -> int: ...\n")
+    result = runner.invoke(app, ["develop"])
+    assert "written by hand" in result.output
+    assert stub.read_text() == "def mine() -> int: ...\n"
+
+
+def test_unreadable_pyx_only_warns(tmp_path, monkeypatch, recorder) -> None:
+    _make_project(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "src/demo/_core.pyx").write_text("def broken(:\n")
+    result = runner.invoke(app, ["develop"])
+    assert result.exit_code == 0, result.output  # here the compiler is faked
+    assert not (tmp_path / "src/demo/_core.pyi").exists()

@@ -75,7 +75,7 @@ The command is `zyng ...`, not `uv zyng ...`: uv has no plugin commands.
   src/<package>/
     __init__.py         re-exports from ._core
     _core.pyx           Cython source -> <package>._core
-    _core.pyi           type stub, shipped in the wheel
+    _core.pyi           types for editors, generated from _core.pyx
     py.typed
   tests/test_core.py
   include/  lib/        C/C++ libraries added with `zyng add-c`
@@ -280,12 +280,18 @@ If zyng picks the wrong header, name the right one with `--header` (relative to 
 directory), either in `add-c` or later: `zyng gen-stubs <name> --header <file>`. `gen-stubs` also
 regenerates the file after you change a header, and adds it to projects made with an older zyng.
 
-## Why a hand-authored `.pyi` stub
+## Types for your editor
 
-There is no reliable tool today that generates an accurate `.pyi` from a compiled Cython `.so`
-(`mypy stubgen`'s runtime introspection misses Cython-specific signatures; Cython's own stub
-writer is an unmerged upstream PR). `zyng` ships a hand-authored `.pyi` template matching the
-example module's API — keep yours in sync with your `.pyx` as you add functions/classes.
+Editors and type checkers cannot look inside a compiled module, so zyng generates a `.pyi` next to
+each `.pyx`: signatures, defaults, docstrings, classes and constants. It is refreshed by `develop`,
+`run`, `test`, `build` and `add-c`, and shipped in the wheel.
+
+C types become what Python sees (`uint32_t` is `int`, `char*` and `std::string` are `bytes`,
+`vector[int]` is `list[int]`). Where Cython code does not say, the stub says `Any`; add a return
+annotation such as `-> list[int]` to the `.pyx` to be more precise.
+
+zyng never overwrites a `.pyi` you wrote. To take over a generated one, remove its two header lines;
+to go back, delete the file.
 
 ## License
 

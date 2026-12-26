@@ -15,13 +15,14 @@ The tool itself ships no compiled code.
 | `uvtool.py`   | Thin `uv ...` wrappers. **Single subprocess choke point** `_run(argv, cwd, env)`. |
 | `conan.py`    | Thin `conan ...` wrapper for `add-c`'s default (Conan) backend. `conan` is a hard `[project.dependencies]` entry, always installed alongside `zyng`. Own subprocess choke point `_run(argv, cwd)`, resolving a package's include/lib dirs and linker library names from `conan install --format=json`'s graph output. |
 | `gitdep.py`   | `add-c --git` backend: clone a repo, build it with zig via generated CMake or Autotools compiler-wrapper scripts (or skip the build for `--build plain`). Own subprocess choke point `_run(argv, cwd)`. |
+| `pyi.py`      | Generates the `.pyi` of the project's own modules from their `.pyx`. |
 | `stubgen.py`  | Generates a library's Cython declarations (`.pxd`) from its headers, for `add-c` and `gen-stubs`, using zig's clang. |
 | `zigcc.py`    | `zig cc`/`c++` as a drop-in compiler (`zyng-cc` & co.): translates rejected flags, then execs zig. Stdlib only; see "The drop-in compiler shim". |
 | `toolexe.py`  | Resolves a hard dependency's console script (`conan`) as a sibling of `sys.executable` instead of trusting PATH -- see "Resolving hard-dependency executables" below. |
 | `templates/`  | Real Jinja2 templates for generated projects (the developer-facing contract).  |
 
 Dependency direction: `cli` -> {`scaffold`, `project`, `builder`, `conan`,
-`gitdep`, `stubgen`}; `conan` -> `toolexe`; all `uv` shell-outs
+`gitdep`, `pyi`, `stubgen`}; `conan` -> `toolexe`; all `uv` shell-outs
 route through `uvtool._run`, all `conan` shell-outs through `conan._run`, all
 `git`/`cmake` shell-outs through `gitdep._run`. `builder` depends on `project`; `gitdep` depends on
 `builder` (to resolve the same shared-vs-vendored `ziglang` as everything
@@ -393,12 +394,17 @@ default_header()      which header: known names, then the library's name, then t
 - **No `.pyi`.** A `cdef extern` declaration is not visible from Python, so there is nothing to
   describe until the project wraps it.
 
-## Stub (`.pyi`) generation
+## Stub (`.pyi`) generation (`pyi.py`)
 
-Cython has no reliable built-in `.pyi` emission for `.pyx -> .so` builds (the
-upstream `PyiWriter` PR is unmerged), and `mypy stubgen`'s runtime introspection
-of a compiled extension is unreliable for Cython signatures. `zyng` instead
-ships a hand-authored `.pyi` template (`module.pyi.j2`) matching the example
-`.pyx`'s public API. Packaging wires `package_data` so the `.pyi`
-(and the `py.typed` marker) ship next to the compiled extension in both the
-in-place dev build and any built wheel -- no extra build step copies it.
+`pyi.refresh()` writes a `.pyi` next to every `.pyx`; `init`, `develop`, `run`, `test`, `build` and
+`add-c` call it. `package_data` ships the files in the wheel.
+
+- **Source: Cython's parser**, stopped before any analysis. It handles the whole language, needs no
+  libraries and takes milliseconds. Inspecting the compiled module (`mypy stubgen`) loses C types.
+- **Unknown means `Any`.** Nothing is resolved, so a type from a `cimport` is only translated when
+  its name is well known. Annotations that name something not visible in the stub also become `Any`.
+- **Cython's syntax tree is not a stable API.** `refresh()` therefore reports a failure as a warning
+  instead of stopping a build. The unit tests run the real parser.
+- **Ownership.** The first line marks a file as generated. The stub that older versions of `init`
+  wrote counts as generated too, as long as it still describes only the demo functions.
+

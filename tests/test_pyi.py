@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 from pathlib import Path
 
 import pytest
@@ -129,7 +130,7 @@ def test_docstrings_survive_quotes_and_cpp_syntax_parses(stub) -> None:
     namespace: dict = {}
     exec(text, namespace)
     assert namespace["f"].__doc__ == 'Say "hi"'
-    assert namespace["g"].__doc__ == "One.\n\n    Two.\n    "
+    assert inspect.getdoc(namespace["g"]) == "One.\n\nTwo."
 
 
 @pytest.fixture

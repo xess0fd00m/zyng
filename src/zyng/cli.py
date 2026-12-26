@@ -493,6 +493,27 @@ def remove(
         raise typer.Exit(1)
 
 
+def _generate_stubs(project: Project, include_dir: Path, name: str, header: Optional[str]) -> None:
+    """Generate a library's ``.pxd`` and show how to import from it."""
+    stub = stubgen.generate(
+        [gitdep.zig_path(project)],
+        include_dir,
+        name,
+        include_dir / header if header is not None else None,
+        target=project.zig_target(),
+    )
+    console.print(
+        f"[bold green]Generated[/] {stub.path.relative_to(project.root).as_posix()} "
+        f"from {stub.header} ({len(stub.names)} names). Use it in a .pyx, for example:\n"
+        f"  [cyan]from {stub.module} cimport {stub.example}[/]"
+    )
+    if stub.skipped:
+        console.print(
+            f"  {stub.skipped} declarations Cython cannot express (such as templates) were left "
+            "out; the end of the file lists them."
+        )
+
+
 @app.command("add-c")
 def add_c(
     name: Optional[str] = typer.Argument(
@@ -566,6 +587,12 @@ def add_c(
         help="Zig target triple to cross-compile this git dependency for (only valid with "
         "--git, e.g. 'aarch64-linux-gnu'). For a Linux triple 'zyng build' supports, pass "
         "it to 'zyng build --target' too, so the extension is compiled to match.",
+    ),
+    header: Optional[str] = typer.Option(
+        None,
+        "--header",
+        help="Main header, relative to the library's include directory, to generate the .pxd "
+        "from. Guessed from the library's name by default.",
     ),
     force: bool = typer.Option(
         False,
@@ -811,18 +838,19 @@ def add_c(
     detail += f", libraries={','.join(libraries)}"
     console.print(f"[bold green]Added[/] C dependency [bold]{name}[/] ({detail}).")
 
-    # Stub generation is a convenience, not core to registering the
-    # dependency (which already succeeded above) -- autopxd2 can still fail
-    # to parse an oddball header even though it's a hard zyng dependency, so
-    # that shouldn't undo the successful add-c; a warning, not an Exit(1).
+    # Declarations are a convenience: the library itself is registered by now,
+    # so failing to generate them must not undo that.
     try:
-        stub = stubgen.generate(dest_include, name)
-        console.print(f"  generated [cyan]{stub.relative_to(project.root).as_posix()}[/] ('cimport {name}' from a .pyx)")
+        _generate_stubs(project, dest_include, name, header)
     except RuntimeError as exc:
         err_console.print(
-            f"[yellow]warning:[/] could not generate stubs for '{name}': {escape(str(exc))}. "
-            f"Run 'zyng gen-stubs {name}' manually to retry."
+            f"[yellow]warning:[/] {name} was added, but there is nothing to cimport yet: "
+            f"{escape(str(exc))}\n"
+            f"Choose a header with 'zyng gen-stubs {name} --header <file>', or declare what you "
+            "need yourself with 'cdef extern from'."
         )
+    else:
+        return
 
     console.print("Run [cyan]zyng develop[/] to pick it up.")
 
@@ -833,8 +861,7 @@ def gen_stubs(
     header: Optional[str] = typer.Option(
         None,
         "--header",
-        help="Header filename (relative to include/<name>) to parse; defaults to <name>.h, "
-        "or the sole top-level .h file if unambiguous.",
+        help="Main header, relative to include/<name>. Guessed from the library's name by default.",
     ),
 ) -> None:
     """Generate (or regenerate) a Cython .pxd for a registered C dependency's headers."""
@@ -846,15 +873,11 @@ def gen_stubs(
         )
         raise typer.Exit(1)
 
-    include_dir = project.root / dep.include
-    header_path = (include_dir / header) if header is not None else None
     try:
-        output = stubgen.generate(include_dir, name, header_path)
+        _generate_stubs(project, project.root / dep.include, name, header)
     except RuntimeError as exc:
         err_console.print(f"[bold red]Error generating stubs:[/] {escape(str(exc))}")
         raise typer.Exit(1)
-
-    console.print(f"[bold green]Generated[/] {output.relative_to(project.root).as_posix()}")
 
 
 @app.command("remove-c")
@@ -995,7 +1018,7 @@ def clean() -> None:
 
 @app.command()
 def info() -> None:
-    """Print the resolved ``[tool.zyng]`` configuration and environment."""
+    """Print the project's resolved configuration and environment."""
     project = _load_project()
 
     cfg = Table(title="zyng project", show_header=False, title_justify="left")

@@ -20,7 +20,7 @@ wheel, and builds and publishes its wheels.
 
 ## Requirements
 
-[uv](https://docs.astral.sh/uv/) and Python >= 3.10. zig, Conan and autopxd2 are installed for you.
+[uv](https://docs.astral.sh/uv/) and Python >= 3.10. zig and Conan are installed for you.
 `zyng add-c --git` also needs git, and CMake or Autotools depending on the library.
 
 ## Install
@@ -255,36 +255,30 @@ myfmt`). Header-only dependencies can omit `--lib` (local), naturally have no `l
 (Conan), or use `--build plain` with no `lib/` in the repo (git). Remove any kind with `zyng
 remove-c <name>`.
 
-`add-c` also generates `include/zlib/zlib.pxd` from the vendored headers (via
-[autopxd2](https://pypi.org/project/autopxd2/), a hard dependency of `zyng` itself — nothing to
-install separately), so you can `cimport zlib` from a `.pyx` right away instead of
-hand-transcribing declarations:
+### Using the library from Cython
+
+`add-c` reads the library's headers with zig and generates the declarations Cython needs, so you can
+`cimport` it right away, C or C++. After `zyng add-c fmt/10.2.1`:
 
 ```cython
-cimport zlib
+from fmt cimport format
 
-def compress_bound(size_t n):
-    return zlib.compressBound(n)
+def greet(str name) -> str:
+    return format("Hello {}!", name.encode()).decode()
 ```
 
-Stub generation is a convenience, not core to registering the dependency — if it fails (e.g.
-autopxd2 can't parse an unusual header), `add-c` still succeeds and prints a warning; run `zyng
-gen-stubs <name>` to retry, or after editing a vendored header, to (re)generate it. Pass `--header
-<file>` if a dependency ships more than one top-level header and `<name>.h` isn't the right one to
-parse.
+C++ modules need no `# distutils: language = c++` line; the generated file takes care of it. C++
+exceptions become Python exceptions, and C++ strings are `bytes`. The name to import is the
+library's, with `_` for characters Python does not allow (`yaml-cpp` is `yaml_cpp`).
 
-Only a `.pxd` is generated, not a `.pyi` — a `cdef extern from` declaration isn't callable from
-plain Python at all without a hand-written `def`/`cpdef` wrapper in your own `.pyx`, so a `.pyi`
-for the raw header would describe an API that doesn't exist at the Python layer. Write your own
-wrapper module and hand-authored `.pyi` for it, same as the rest of zyng's typed-extension story
-below.
+The declarations are in `include/<name>/<name>.pxd`: functions, structs, classes, enums and constant
+macros. What Cython cannot express, mainly class templates and macros that take arguments, is left
+out; skipped templates and types are listed at the end of the file. Declare those yourself with
+`cdef extern from`.
 
-autopxd2 prefers its libclang backend for accurate types; without `libclang` installed it falls
-back to a legacy `pycparser` backend whose warning is intentionally not suppressed — for headers
-that pull in complex system headers (`<stdint.h>` and friends), that fallback can collapse
-fixed-width/`size_t` typedefs to plain `ctypedef int`, which is fine for a dependency's own
-straightforward declarations but worth double-checking before relying on one of those affected
-types directly.
+If zyng picks the wrong header, name the right one with `--header` (relative to the library's include
+directory), either in `add-c` or later: `zyng gen-stubs <name> --header <file>`. `gen-stubs` also
+regenerates the file after you change a header, and adds it to projects made with an older zyng.
 
 ## Why a hand-authored `.pyi` stub
 

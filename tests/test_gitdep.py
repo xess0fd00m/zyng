@@ -20,13 +20,13 @@ import pytest
 from zyng import builder, gitdep
 from zyng.project import Project
 
-_REAL_ZIG_PATH = gitdep._zig_path
+_REAL_ZIG_PATH = gitdep.zig_path
 
 
 @pytest.fixture(autouse=True)
 def fake_zig_path(monkeypatch):
     """Locating zig runs the project's python, which these tests fake."""
-    monkeypatch.setattr(gitdep, "_zig_path", lambda project: "/fake/zig")
+    monkeypatch.setattr(gitdep, "zig_path", lambda project: "/fake/zig")
 
 
 @pytest.fixture

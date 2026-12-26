@@ -117,7 +117,7 @@ def _ziglang_invocation_prefix(project: Project) -> List[str]:
     return [python]
 
 
-def _zig_path(project: Project) -> str:
+def zig_path(project: Project) -> str:
     """Return the path of the zig binary in ``project``'s ``ziglang`` (shared or vendored)."""
     code = "import os, ziglang; print(os.path.dirname(ziglang.__file__))"
     argv = [*_ziglang_invocation_prefix(project), "-c", code]
@@ -173,7 +173,7 @@ def write_zig_wrappers(
     wrappers_dir.mkdir(parents=True, exist_ok=True)
     paths = {}
     compilers = {"cc", "c++"} & set(tools.values())
-    zig = _zig_path(project) if compilers else ""
+    zig = zig_path(project) if compilers else ""
     for key, subcommand in tools.items():
         if subcommand in ("cc", "c++"):
             argv = [sys.executable, "-m", "zyng.zigcc", subcommand]

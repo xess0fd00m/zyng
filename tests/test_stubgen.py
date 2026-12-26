@@ -1,210 +1,218 @@
-"""Unit tests for zyng.stubgen (default_header(), generate()).
-
-Most tests here mock ``stubgen.subprocess.run`` to avoid depending on
-whether ``autopxd2`` happens to be installed; one test
-(``test_generate_against_real_autopxd2``) is skipped unless the real
-``autopxd`` executable is on PATH, and exercises it for real against a small
-fixture header when it is -- this is the "assert on generated .pxd content,
-not just 'it ran without crashing'" case the tracking issue asked for.
-"""
+"""Unit tests for zyng.stubgen. Real headers are covered by tests/integration."""
 
 from __future__ import annotations
 
-import shutil
-import subprocess
+import io
+import json
 from pathlib import Path
-from typing import List
 
 import pytest
 
 from zyng import stubgen
 
 
-@pytest.fixture(autouse=True)
-def _pin_autopxd_executable(monkeypatch):
-    """Pin AUTOPXD to the bare name for deterministic argv assertions.
-
-    zyng.stubgen.AUTOPXD is resolved once at import time against
-    sys.executable's directory (see zyng.toolexe.resolve) -- which, under
-    'uv run pytest', finds a real sibling 'autopxd' script (autopxd2 is now
-    a project dependency of zyng itself) and resolves to an absolute path.
-    Tests here only care about argv *shape*, not that resolution; toolexe's
-    own tests cover the resolution logic itself.
-    """
-    monkeypatch.setattr(stubgen, "AUTOPXD", "autopxd")
+def _touch(root: Path, *names: str) -> None:
+    for name in names:
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("")
 
 
-def test_default_header_prefers_name_dot_h(tmp_path: Path) -> None:
-    (tmp_path / "zlib.h").write_text("")
-    (tmp_path / "zconf.h").write_text("")
-    assert stubgen.default_header(tmp_path, "zlib") == tmp_path / "zlib.h"
+@pytest.mark.parametrize(
+    "name, headers, expected",
+    [
+        ("zlib", ["zconf.h", "zlib.h"], "zlib.h"),
+        ("cjson", ["cjson/cJSON.h"], "cjson/cJSON.h"),
+        ("libpng", ["png.h", "pngconf.h"], "png.h"),
+        ("fmt", ["fmt/args.h", "fmt/core.h"], "fmt/core.h"),
+        ("yaml-cpp", ["yaml-cpp/node.h", "yaml-cpp/yaml.h"], "yaml-cpp/yaml.h"),
+        ("other", ["only.hpp"], "only.hpp"),
+    ],
+)
+def test_default_header(tmp_path, name, headers, expected) -> None:
+    _touch(tmp_path, *headers)
+    assert stubgen.default_header(tmp_path, name) == tmp_path / expected
 
 
-def test_default_header_falls_back_to_sole_header(tmp_path: Path) -> None:
-    (tmp_path / "mylib.h").write_text("")
-    assert stubgen.default_header(tmp_path, "somethingelse") == tmp_path / "mylib.h"
+def test_default_header_asks_when_unclear(tmp_path) -> None:
+    with pytest.raises(RuntimeError, match="no headers"):
+        stubgen.default_header(tmp_path, "x")
+    _touch(tmp_path, "a.h", "b.h")
+    with pytest.raises(RuntimeError, match="--header: a.h, b.h"):
+        stubgen.default_header(tmp_path, "x")
 
 
-def test_default_header_raises_when_no_headers(tmp_path: Path) -> None:
-    with pytest.raises(RuntimeError, match="no .h files"):
-        stubgen.default_header(tmp_path, "mylib")
+def test_module_name() -> None:
+    assert stubgen.module_name("yaml-cpp") == "yaml_cpp"
+    assert stubgen.module_name("7zip") == "_7zip"
+    assert stubgen.module_name("import") == "_import"
 
 
-def test_default_header_raises_when_ambiguous(tmp_path: Path) -> None:
-    (tmp_path / "a.h").write_text("")
-    (tmp_path / "b.h").write_text("")
-    with pytest.raises(RuntimeError, match="multiple headers"):
-        stubgen.default_header(tmp_path, "mylib")
+@pytest.mark.parametrize("block", [1 << 22, 64, 7])
+def test_only_nodes_from_the_library_are_read(tmp_path, block) -> None:
+    ours, system = str(tmp_path / "a.h"), "/usr/include/stdio.h"
+
+    def node(name, file=None, included=None, inner=None):
+        loc = {"offset": 1, **({"file": file} if file else {}), "line": 1}
+        if included:
+            loc["includedFrom"] = {"file": included}
+        return {"id": "0x1", "loc": loc, "name": name, "inner": inner or [{"kind": "X"}]}
+
+    tree = {
+        "id": "0x0",
+        "inner": [
+            {"id": "0x9", "loc": {}, "name": "builtin"},
+            node("printf", system, included=ours),
+            node("one", ours),
+            node("two"),  # no file: the same as before
+            # The last file named *inside* a skipped node counts as well.
+            node("mixed", system, inner=[{"loc": {"file": ours}}, {"kind": "Y"}] * 40),
+            node("three"),
+            node("puts", system),
+        ],
+    }
+    dump = io.BytesIO(json.dumps(tree, indent=2).encode())
+    dump_read = dump.read
+    dump.read = lambda size: dump_read(block)  # type: ignore[method-assign]
+    names = [n["name"] for n in stubgen._top_level_nodes(dump, tmp_path)]
+    assert names == ["one", "two", "three"]
+
+
+@pytest.mark.parametrize(
+    "value, expected",
+    [
+        ("0", "int"), ("(-1)", "int"), ("0x7fffffff", "int"), ("0xffffffff", "long long"),
+        ("010", "int"), ("1UL", "long long"), ("18446744073709551615ULL", "unsigned long long"),
+        ("(1 << KNOWN)", "int"), ("1.5e3", "double"), ("2.0f", "double"),
+        ('"1.3"', "const char*"), ("TEXT", "const char*"),
+        ("", None), ("UNKNOWN", None), ("sizeof(int)", None), ("(x) + 1", None), ("()", None),
+    ],
+)  # fmt: skip
+def test_macro_types(value, expected) -> None:
+    assert stubgen._macro_type(value, {"KNOWN": "int", "TEXT": "const char*"}) == expected
+
+
+@pytest.mark.parametrize(
+    "qual_type, name, expected",
+    [
+        ("int", "x", "int x"),
+        ("const char *", "", "const char*"),
+        ("const char *const *", "", "const char* const *"),
+        ("char *const", "", "char*"),
+        ("const int", "", "int"),
+        ("struct item *restrict", "", "item*"),
+        ("int[4][2]", "grid", "int grid[4][2]"),
+        ("const char *[]", "", "const char**"),
+        ("void (*)(void *, int)", "cb", "void (*cb)(void*, int)"),
+        ("uint32_t *", "p", "uint32_t* p"),
+        ("unsigned", "", "unsigned int"),
+        ("const std::vector<std::string> &", "", "const vector[string]&"),
+        ("std::map<std::string, item>", "", "map[string, item]"),
+        ("lib::item", "", "item"),
+    ],
+)
+def test_types(qual_type, name, expected) -> None:
+    writer = stubgen._Writer(cpp=True)
+    writer.types.add("item")
+    assert writer.declare(qual_type, name) == expected
+
+
+def test_system_types_are_declared_as_numbers_of_unknown_size() -> None:
+    writer = stubgen._Writer(cpp=False)
+    assert writer.declare("const off_t *", "", "const long *") == "const off_t*"
+    assert writer.declarations[0].lines == ["ctypedef long off_t"]
+
+
+@pytest.mark.parametrize(
+    "qual_type", ["va_list", "foo<int>", "struct (unnamed at a.h:1:1)", "int (*(int))(int)"]
+)
+def test_unsupported_types(qual_type) -> None:
+    with pytest.raises(stubgen._Unsupported):
+        stubgen._Writer(cpp=True).declare(qual_type, "x")
+
+
+def _function(name: str, qual_type: str, *params: dict) -> dict:
+    arguments = [{"kind": "ParmVarDecl", **p} for p in params]
+    return {"kind": "FunctionDecl", "name": name, "type": {"qualType": qual_type},
+            "inner": arguments}  # fmt: skip
+
+
+def test_cpp_functions() -> None:
+    writer = stubgen._Writer(cpp=True)
+    number = {"type": {"qualType": "int"}}
+    pack = _function("format", "auto (format_string<T...>, T &&...) -> std::string")
+    parameters = [
+        {"kind": "TemplateTypeParmDecl", "name": "T", "isParameterPack": True},
+        pack,
+    ]
+    writer.visit({
+        "kind": "NamespaceDecl", "name": "a", "inner": [
+            {"kind": "NamespaceDecl", "name": "v10", "isInline": True, "inner": [
+                {"kind": "FunctionTemplateDecl", "name": "format", "inner": parameters},
+            ]},
+            {"kind": "NamespaceDecl", "name": "re_internal", "inner": [_function("no", "int ()")]},
+            _function("f", "int (int, int) noexcept", number, {**number, "init": "c"}),
+            _function("bad", "void (va_list)", {"type": {"qualType": "va_list"}}),
+        ],
+    })  # fmt: skip
+    text, _ = writer.render("a.h", "a")
+    assert text.startswith("# distutils: language = c++\n")
+    assert 'cdef extern from "a.h" namespace "a" nogil:' in text
+    assert "    string format(const char*, ...) except +\n" in text
+    assert "    int f(int)\n    int f(int, int)\n" in text
+    assert "no(" not in text
+    assert "#   bad (type va_list)" in text
+
+
+def test_c_reserved_words_are_renamed() -> None:
+    writer = stubgen._Writer(cpp=False)
+    writer.visit({
+        "kind": "RecordDecl", "name": "s", "tagUsed": "struct", "completeDefinition": True,
+        "inner": [{"kind": "FieldDecl", "name": "from", "type": {"qualType": "int"}}],
+    })  # fmt: skip
+    assert writer.declarations[0].lines == ["cdef struct s:", '    int from_ "from"']
+
+
+def test_declarations_cython_rejects_are_dropped(tmp_path) -> None:
+    writer = stubgen._Writer(cpp=False)
+    writer._add("", "good", ["int good(int)"])
+    writer._add("", "bad", ["nonsense bad(int)"])
+    writer._add("", "s", ["cdef struct s:", "    int a", "    nonsense b"])
+    pxd = tmp_path / "lib.pxd"
+    stubgen._check(writer, "lib.h", "lib", pxd, tmp_path)
+    text = pxd.read_text()
+    assert "int good(int)" in text and "    int a\n" in text
+    assert "#   bad (rejected by Cython)" in text and "    nonsense" not in text
 
 
 @pytest.fixture
-def fake_subprocess_run(monkeypatch):
-    """Fake a successful autopxd2 run -- writes a plausible .pxd to argv[-1].
-
-    generate() reads the output file back afterwards (to check for/rewrite
-    autopxd.stubs imports), so the fake has to actually produce one, like the
-    real autopxd CLI would.
-    """
-    calls: List[List[str]] = []
-
-    def fake_run(argv, check=True):
-        calls.append([str(a) for a in argv])
-        Path(argv[-1]).write_text("cdef extern from *:\n    pass\n")
-        return subprocess.CompletedProcess(argv, 0)
-
-    monkeypatch.setattr(stubgen.subprocess, "run", fake_run)
-    return calls
-
-
-def test_generate_invokes_autopxd_with_default_header(fake_subprocess_run, tmp_path: Path) -> None:
-    (tmp_path / "zlib.h").write_text("")
-    output = stubgen.generate(tmp_path, "zlib")
-    assert output == tmp_path / "zlib.pxd"
-    assert fake_subprocess_run == [
-        ["autopxd", "-I", str(tmp_path), str(tmp_path / "zlib.h"), str(tmp_path / "zlib.pxd")]
-    ]
-
-
-def test_generate_accepts_explicit_header(fake_subprocess_run, tmp_path: Path) -> None:
-    (tmp_path / "other.h").write_text("")
-    output = stubgen.generate(tmp_path, "zlib", tmp_path / "other.h")
-    assert output == tmp_path / "zlib.pxd"
-    assert fake_subprocess_run[0][3] == str(tmp_path / "other.h")
-
-
-def test_generate_raises_clear_error_when_autopxd_missing(monkeypatch, tmp_path: Path) -> None:
-    (tmp_path / "zlib.h").write_text("")
-
-    def fake_run(argv, check=True):
-        raise FileNotFoundError()
-
-    monkeypatch.setattr(stubgen.subprocess, "run", fake_run)
-    with pytest.raises(RuntimeError, match="could not run autopxd2"):
-        stubgen.generate(tmp_path, "zlib")
-
-
-def test_generate_raises_on_autopxd_failure(monkeypatch, tmp_path: Path) -> None:
-    (tmp_path / "zlib.h").write_text("")
-
-    def fake_run(argv, check=True):
-        raise subprocess.CalledProcessError(1, argv)
-
-    monkeypatch.setattr(stubgen.subprocess, "run", fake_run)
-    with pytest.raises(RuntimeError, match="failed"):
-        stubgen.generate(tmp_path, "zlib")
-
-
-@pytest.mark.skipif(shutil.which("autopxd") is None, reason="autopxd2 not installed")
-def test_generate_against_real_autopxd2(tmp_path: Path) -> None:
-    (tmp_path / "mylib.h").write_text(
-        "typedef struct { int a; int b; } point_t;\n"
-        "int mylib_add(int a, int b);\n"
-        "point_t mylib_make_point(int a, int b);\n"
+def fake_clang(monkeypatch):
+    """Replace zig: return what each language finds, as (nodes, errors)."""
+    found = {}
+    monkeypatch.setattr(
+        stubgen, "_read_ast", lambda argv, *_: found["cpp" if "c++" in argv else "c"]
     )
-
-    output = stubgen.generate(tmp_path, "mylib")
-
-    assert output == tmp_path / "mylib.pxd"
-    content = output.read_text()
-    assert "int mylib_add(int a, int b)" in content
-    assert "point_t mylib_make_point(int a, int b)" in content
-    assert "point_t" in content and "int a" in content and "int b" in content
+    monkeypatch.setattr(stubgen, "_read_constants", lambda *_: {"LIMIT": "int"})
+    return found
 
 
-# --- vendoring autopxd2's bundled stub .pxd imports (issue #61) -------------
+def test_generate_falls_back_to_cpp_and_writes_a_relative_path(tmp_path, fake_clang) -> None:
+    _touch(tmp_path, "lib/lib.h")
+    fake_clang["c"] = ([], ["lib.h:1:1: error: unknown type name 'namespace'"])
+    fake_clang["cpp"] = ([_function("go", "int ()")], [])
+    stub = stubgen.generate(["zig"], tmp_path, "lib")
+    assert (stub.module, stub.header, stub.example) == ("lib", "lib/lib.h", "go")
+    assert stub.names == ["go", "LIMIT"]
+    text = stub.path.read_text()
+    assert 'from "lib/lib.h"' in text and str(tmp_path) not in text
 
 
-def test_vendor_autopxd_stubs_noop_when_no_stub_imports(tmp_path: Path) -> None:
-    text = "cdef extern from \"foo.h\":\n    int foo()\n"
-    assert stubgen._vendor_autopxd_stubs(text, tmp_path) == text
-    assert not (tmp_path / "_autopxd_stubs").exists()
-
-
-def test_vendor_autopxd_stubs_rewrites_import_and_copies_file(tmp_path: Path) -> None:
-    text = (
-        "from autopxd.stubs.stdarg cimport va_list\n\n"
-        "cdef extern from \"foo.h\":\n"
-        "    int foo(va_list args)\n"
-    )
-
-    rewritten = stubgen._vendor_autopxd_stubs(text, tmp_path)
-
-    assert "from autopxd.stubs.stdarg cimport" not in rewritten
-    assert "from _autopxd_stubs.stdarg cimport va_list" in rewritten
-    vendored = tmp_path / "_autopxd_stubs" / "stdarg.pxd"
-    assert vendored.is_file()
-    assert "va_list" in vendored.read_text()
-
-
-def test_vendor_autopxd_stubs_handles_multiple_distinct_modules(tmp_path: Path) -> None:
-    text = (
-        "from autopxd.stubs.stdarg cimport va_list\n"
-        "from autopxd.stubs.pthread cimport pthread_t\n"
-        "from autopxd.stubs.stdarg cimport va_list\n"  # duplicate import line
-    )
-
-    rewritten = stubgen._vendor_autopxd_stubs(text, tmp_path)
-
-    assert "from _autopxd_stubs.stdarg cimport va_list" in rewritten
-    assert "from _autopxd_stubs.pthread cimport pthread_t" in rewritten
-    assert (tmp_path / "_autopxd_stubs" / "stdarg.pxd").is_file()
-    assert (tmp_path / "_autopxd_stubs" / "pthread.pxd").is_file()
-
-
-def test_generate_vendors_stub_import_from_fake_autopxd_output(
-    monkeypatch, tmp_path: Path
-) -> None:
-    (tmp_path / "zlib.h").write_text("")
-
-    def fake_run(argv, check=True):
-        Path(argv[-1]).write_text(
-            "from autopxd.stubs.stdarg cimport va_list\n\n"
-            "cdef extern from \"zlib.h\":\n"
-            "    int f(va_list args)\n"
-        )
-        return subprocess.CompletedProcess(argv, 0)
-
-    monkeypatch.setattr(stubgen.subprocess, "run", fake_run)
-
-    output = stubgen.generate(tmp_path, "zlib")
-    content = output.read_text()
-    assert "from autopxd.stubs.stdarg cimport" not in content
-    assert "from _autopxd_stubs.stdarg cimport va_list" in content
-    assert (tmp_path / "_autopxd_stubs" / "stdarg.pxd").is_file()
-
-
-@pytest.mark.skipif(shutil.which("autopxd") is None, reason="autopxd2 not installed")
-def test_generate_against_real_autopxd2_vendors_stdarg_stub(tmp_path: Path) -> None:
-    # zlib.h itself hits this via <stdio.h>'s gz*printf declarations (see
-    # issue #61) -- a minimal repro doesn't need zlib, just something that
-    # transitively pulls in <stdarg.h>.
-    (tmp_path / "vararg.h").write_text(
-        "#include <stdarg.h>\nint my_vararg(int count, va_list args);\n"
-    )
-
-    output = stubgen.generate(tmp_path, "vararg")
-    content = output.read_text()
-
-    assert "from autopxd.stubs." not in content
-    assert "from _autopxd_stubs.stdarg cimport va_list" in content
-    assert (tmp_path / "_autopxd_stubs" / "stdarg.pxd").is_file()
+def test_generate_never_reports_an_empty_file(tmp_path, fake_clang) -> None:
+    _touch(tmp_path, "lib.h")
+    fake_clang["c"] = fake_clang["cpp"] = ([], [])
+    with pytest.raises(RuntimeError, match="nothing usable"):
+        stubgen.generate(["zig"], tmp_path, "lib")
+    fake_clang["c"] = fake_clang["cpp"] = ([], ["x: error: boom"])
+    with pytest.raises(RuntimeError, match="boom"):
+        stubgen.generate(["zig"], tmp_path, "lib")
+    assert not (tmp_path / "lib.pxd").exists()

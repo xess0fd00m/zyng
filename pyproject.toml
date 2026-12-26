@@ -21,7 +21,7 @@ dependencies = [
     "jinja2>=3.1",
     "tomlkit>=0.13",
     "conan>=2.0",
-    "autopxd2>=2.4",
+    "cython>=3.1",
     "packaging>=23",
     "auditwheel>=6.8; sys_platform == 'linux'",
 ]

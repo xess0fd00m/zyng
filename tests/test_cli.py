@@ -40,19 +40,27 @@ ALL_COMMANDS = [
 ]
 
 
-@pytest.fixture(autouse=True)
-def _no_real_autopxd(monkeypatch):
-    """Prevent add-c's automatic post-install stub generation from shelling out for real.
-
-    Every add-c test that doesn't care about stub generation specifically
-    would otherwise spawn a real autopxd2 subprocess (a hard zyng dependency,
-    but still an external process not worth paying for in every unrelated
-    add-c test). Tests that exercise stubgen.generate's real behavior override
-    this with their own monkeypatch.
-    """
-    monkeypatch.setattr(
-        stubgen, "generate", lambda include_dir, name, header=None: include_dir / f"{name}.pxd"
+def _stub(include_dir, name, skipped=0):
+    module = stubgen.module_name(name)
+    return stubgen.Stub(
+        include_dir / f"{module}.pxd", module, f"{name}.h", ["go", "stop"], "go", skipped
     )
+
+
+@pytest.fixture(autouse=True)
+def stub_calls(monkeypatch):
+    """Keep add-c from running zig to generate stubs; return the calls made."""
+    calls = []
+
+    def fake(zig, include_dir, name, header=None, target=None):
+        calls.append((include_dir, name, header))
+        stub = _stub(include_dir, name)
+        stub.path.write_text("cdef extern from *:\n    pass\n")
+        return stub
+
+    monkeypatch.setattr(stubgen, "generate", fake)
+    monkeypatch.setattr(gitdep, "zig_path", lambda project: "zig")
+    return calls
 
 
 @pytest.fixture
@@ -850,103 +858,58 @@ def test_add_c_reverts_copied_files_on_pyproject_failure(tmp_path, monkeypatch) 
 # --- gen-stubs / add-c's automatic stub generation --------------------------
 
 
-def test_add_c_triggers_stub_generation(tmp_path, monkeypatch) -> None:
+@pytest.fixture
+def with_dep(tmp_path, monkeypatch):
+    """A project whose directory is current, and the add-c call for a library."""
     _make_project(tmp_path)
     monkeypatch.chdir(tmp_path)
     src_include, _ = _fake_c_dep(tmp_path, name="zlib", with_lib=False)
+    return ["add-c", "zlib", "--include", str(src_include)]
 
-    calls = []
 
-    def fake_generate(include_dir, name, header=None):
-        calls.append((include_dir, name, header))
-        return include_dir / f"{name}.pxd"
+def _boom(*args, **kwargs):
+    raise RuntimeError("ambiguous headers")
 
-    monkeypatch.setattr(stubgen, "generate", fake_generate)
 
-    result = runner.invoke(app, ["add-c", "zlib", "--include", str(src_include)])
+def test_add_c_generates_stubs_and_shows_the_import(tmp_path, with_dep, stub_calls) -> None:
+    result = runner.invoke(app, with_dep)
     assert result.exit_code == 0, result.output
-    assert calls == [(tmp_path / "include/zlib", "zlib", None)]
-    assert "generated" in result.output.lower()
+    assert stub_calls == [(tmp_path / "include/zlib", "zlib", None)]
+    assert "from zlib cimport go" in result.output
+    assert "cannot express" not in result.output
 
 
-def test_add_c_stub_generation_failure_is_a_warning_not_fatal(tmp_path, monkeypatch) -> None:
-    _make_project(tmp_path)
-    monkeypatch.chdir(tmp_path)
-    src_include, _ = _fake_c_dep(tmp_path, name="zlib", with_lib=False)
+def test_add_c_header_option_and_unimportable_names(tmp_path, with_dep, stub_calls) -> None:
+    with_dep[1] = "my-lib"
+    result = runner.invoke(app, [*with_dep, "--header", "sub/x.h"])
+    assert result.exit_code == 0, result.output
+    assert stub_calls[0][2] == tmp_path / "include/my-lib/sub/x.h"
+    assert "from my_lib cimport go" in result.output
 
-    def boom(include_dir, name, header=None):
-        raise RuntimeError("'autopxd -I ... zlib.h zlib.pxd' failed (exit 1); see autopxd2's output above.")
 
-    monkeypatch.setattr(stubgen, "generate", boom)
-
-    result = runner.invoke(app, ["add-c", "zlib", "--include", str(src_include)])
-    assert result.exit_code == 0, result.output  # add-c itself still succeeds
+def test_add_c_stub_failure_is_a_warning(tmp_path, with_dep, monkeypatch) -> None:
+    monkeypatch.setattr(stubgen, "generate", _boom)
+    result = runner.invoke(app, with_dep)
+    assert result.exit_code == 0, result.output  # the library itself was added
     combined = result.output + (result.stderr if _has_stderr(result) else "")
-    assert "warning" in combined.lower()
+    assert "warning" in combined and "ambiguous headers" in combined
     assert Project.load(tmp_path).find_c_dependency("zlib") is not None
 
 
-def test_gen_stubs_generates_and_reports(tmp_path, monkeypatch) -> None:
-    _make_project(tmp_path)
-    monkeypatch.chdir(tmp_path)
-    src_include, _ = _fake_c_dep(tmp_path, name="zlib", with_lib=False)
-    runner.invoke(app, ["add-c", "zlib", "--include", str(src_include)])
+def test_gen_stubs(tmp_path, with_dep, stub_calls, monkeypatch) -> None:
+    runner.invoke(app, with_dep)
+    stub_calls.clear()
+    include = tmp_path / "include/zlib"
+    assert runner.invoke(app, ["gen-stubs", "zlib"]).exit_code == 0
+    assert runner.invoke(app, ["gen-stubs", "zlib", "--header", "zlib.h"]).exit_code == 0
+    assert stub_calls == [(include, "zlib", None), (include, "zlib", include / "zlib.h")]
 
-    calls = []
+    monkeypatch.setattr(stubgen, "generate", lambda *a, **k: _stub(include, "zlib", skipped=3))
+    assert "3 declarations" in runner.invoke(app, ["gen-stubs", "zlib"]).output
+    monkeypatch.setattr(stubgen, "generate", _boom)
+    assert runner.invoke(app, ["gen-stubs", "zlib"]).exit_code == 1
+    assert runner.invoke(app, ["gen-stubs", "nonexistent"]).exit_code == 1
 
-    def fake_generate(include_dir, name, header=None):
-        calls.append((include_dir, name, header))
-        output = include_dir / f"{name}.pxd"
-        output.write_text("cdef extern from \"zlib.h\":\n    pass\n")
-        return output
-
-    monkeypatch.setattr(stubgen, "generate", fake_generate)
-
-    result = runner.invoke(app, ["gen-stubs", "zlib"])
-    assert result.exit_code == 0, result.output
-    assert calls == [(tmp_path / "include/zlib", "zlib", None)]
-    assert (tmp_path / "include/zlib/zlib.pxd").is_file()
-
-
-def test_gen_stubs_passes_explicit_header(tmp_path, monkeypatch) -> None:
-    _make_project(tmp_path)
-    monkeypatch.chdir(tmp_path)
-    src_include, _ = _fake_c_dep(tmp_path, name="zlib", with_lib=False)
-    runner.invoke(app, ["add-c", "zlib", "--include", str(src_include)])
-
-    calls = []
-    monkeypatch.setattr(
-        stubgen,
-        "generate",
-        lambda include_dir, name, header=None: calls.append((include_dir, name, header))
-        or include_dir / f"{name}.pxd",
-    )
-
-    result = runner.invoke(app, ["gen-stubs", "zlib", "--header", "zlib.h"])
-    assert result.exit_code == 0, result.output
-    assert calls == [(tmp_path / "include/zlib", "zlib", tmp_path / "include/zlib/zlib.h")]
-
-
-def test_gen_stubs_unknown_dependency_errors(tmp_path, monkeypatch) -> None:
-    _make_project(tmp_path)
-    monkeypatch.chdir(tmp_path)
-    result = runner.invoke(app, ["gen-stubs", "nonexistent"])
-    assert result.exit_code != 0
-
-
-def test_gen_stubs_reports_failure(tmp_path, monkeypatch) -> None:
-    _make_project(tmp_path)
-    monkeypatch.chdir(tmp_path)
-    src_include, _ = _fake_c_dep(tmp_path, name="zlib", with_lib=False)
-    runner.invoke(app, ["add-c", "zlib", "--include", str(src_include)])
-
-    def boom(include_dir, name, header=None):
-        raise RuntimeError("ambiguous headers")
-
-    monkeypatch.setattr(stubgen, "generate", boom)
-
-    result = runner.invoke(app, ["gen-stubs", "zlib"])
-    assert result.exit_code != 0
 
 # --- add-c --conan (Conan backend) ------------------------------------------
 
@@ -1388,12 +1351,6 @@ def test_remove_c_also_removes_generated_stub(tmp_path, monkeypatch) -> None:
     monkeypatch.chdir(tmp_path)
     src_include, _ = _fake_c_dep(tmp_path, name="zlib", with_lib=False)
 
-    def fake_generate(include_dir, name, header=None):
-        output = include_dir / f"{name}.pxd"
-        output.write_text("cdef extern from \"zlib.h\":\n    pass\n")
-        return output
-
-    monkeypatch.setattr(stubgen, "generate", fake_generate)
     runner.invoke(app, ["add-c", "zlib", "--include", str(src_include)])
     assert (tmp_path / "include/zlib/zlib.pxd").is_file()
 
@@ -1432,7 +1389,6 @@ def test_add_c_cmake_options_are_passed_and_recorded(tmp_path, monkeypatch) -> N
         return gitdep.GitDependency(include=tmp_path / "built", lib=None, build_recipe="cmake")
 
     monkeypatch.setattr(gitdep, "fetch_and_build", fake)
-    monkeypatch.setattr(stubgen, "generate", lambda *a, **k: tmp_path / "x.pxd")
     args = ["add-c", "--git", "https://example.com/mylib", "--cmake-option", "TESTS=OFF"]
     result = runner.invoke(app, args)
     assert result.exit_code == 0, result.output

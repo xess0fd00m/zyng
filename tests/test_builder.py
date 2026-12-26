@@ -27,6 +27,7 @@ def linux(monkeypatch):
         builder.sysconfig, "get_config_var", lambda name: ".cpython-311-x86_64-linux-gnu.so"
     )
     monkeypatch.delenv("CFLAGS", raising=False)
+    monkeypatch.delenv("CXXFLAGS", raising=False)
 
 
 # --- build_env ---------------------------------------------------------------
@@ -52,6 +53,8 @@ def test_release_keeps_the_users_cflags_last(linux, monkeypatch) -> None:
     assert builder.build_env(_project(), release=True) == {"CFLAGS": "-O3"}
     monkeypatch.setenv("CFLAGS", "-Og -g")
     assert builder.build_env(_project(), release=True) == {"CFLAGS": "-O3 -Og -g"}
+    monkeypatch.setenv("CXXFLAGS", "-DX")
+    assert builder.build_env(_project(), release=True)["CXXFLAGS"] == "-O3 -DX"
 
 
 @pytest.mark.parametrize("arch", ["x86_64", "aarch64"])

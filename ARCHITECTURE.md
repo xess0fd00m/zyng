@@ -114,7 +114,8 @@ and `pip install` compile identically. It only takes these variables, set by `bu
 |---|---|
 | `ZYNG_ZIG` | Path of the zig binary. Without it, `setup.py` uses the `ziglang` package from `[build-system].requires` |
 | `ZYNG_TARGET_ARCH` | CPU architecture to cross-build for (Linux only) |
-| `CFLAGS` | Appended to `-O2 -DNDEBUG` |
+| `CFLAGS` | Appended to `-O2 -DNDEBUG`; also used for C++ unless `CXXFLAGS` is set |
+| `CXXFLAGS` | The same, for C++ modules only |
 
 Decisions, each one the fix for a failure that was reproduced:
 

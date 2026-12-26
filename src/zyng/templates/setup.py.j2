@@ -98,7 +98,9 @@ else:
 zig = find_zig()
 shared = " -shared" + (" -undefined dynamic_lookup" if sys.platform == "darwin" else "")
 user_cflags = os.environ.get("CFLAGS", "")
-strip = "" if re.search(r"(^|\s)-g\S*", user_cflags) else " -Wl,-s"
+# setuptools reads CXXFLAGS, not CFLAGS, for C++ modules.
+user_cxxflags = os.environ.get("CXXFLAGS", user_cflags)
+strip = "" if re.search(r"(^|\s)-g\S*", user_cflags + " " + user_cxxflags) else " -Wl,-s"
 os.environ.update(
     CC=zig + " cc" + target,
     CXX=zig + " c++" + target,
@@ -107,6 +109,7 @@ os.environ.update(
     AR=zig + " ar",
     ARFLAGS="rcs",
     CFLAGS="-O2 -DNDEBUG " + user_cflags,
+    CXXFLAGS="-O2 -DNDEBUG " + user_cxxflags,
 )
 
 

@@ -369,7 +369,7 @@ ARM aarch64` code, not host x86_64.
 
 ```
 default_header()      which header: known names, then the library's name, then the only one
-  -> _read_ast()      zig cc|c++ -fsyntax-only -Xclang -ast-dump=json, .h as C first, then C++
+  -> _read_ast()      zig cc|c++ -c -Xclang -ast-dump=json, .h as C first, then C++
   -> _Writer.visit()  declarations -> Cython; what has no equivalent goes to `skipped`
   -> _read_constants() zig cc|c++ -E -dD, because macros are not in the AST
   -> _check()         cythonize a module that cimports it; drop what Cython rejects
@@ -378,8 +378,8 @@ default_header()      which header: known names, then the library's name, then t
 - **zig reads the headers.** It is always installed and is the compiler that builds the extension, so
   target, system headers and flags (`-DNDEBUG` hides some of sqlite's functions) agree. zyng used
   autopxd2 before: without libclang its newer versions write an empty file and report success.
-- **zig's exit code is useless here.** With `-fsyntax-only` it complains that it cannot rename the
-  object file. `_errors()` ignores that line and treats any other `error:` as real.
+- **zig's exit code is useless here.** With `-ast-dump` it always complains that there is no
+  object file, in words that depend on its version. `_errors()` ignores that line and treats any other `error:` as real.
 - **The dump is streamed.** One C++ standard header makes it 300 MB. `_top_level_nodes()` skips nodes
   from outside the library without parsing them. clang prints a file name only when it changes, so
   the names inside skipped nodes still have to be followed.

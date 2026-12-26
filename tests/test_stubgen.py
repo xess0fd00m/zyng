@@ -185,6 +185,20 @@ def test_declarations_cython_rejects_are_dropped(tmp_path) -> None:
     assert "#   bad (rejected by Cython)" in text and "    nonsense" not in text
 
 
+@pytest.mark.parametrize(
+    "line, real",
+    [
+        ("stub.cpp:1:1: error: FileNotFound", False),  # zig 0.13 to 0.16
+        ("stub.c:1:1: error: failed to rename 'tmp/a.o' into '/c/a.o': FileNotFound", False),
+        ("stub.c:1:10: fatal error: 'nope.h' file not found", True),
+        ("a.h:3:1: error: unknown type name 'class'", True),
+        ("In file included from src/error_category.cpp:15:", False),
+    ],
+)
+def test_only_real_compiler_errors_count(line, real) -> None:
+    assert stubgen._errors(f"zig: warning: unused\n{line}\n") == ([line] if real else [])
+
+
 @pytest.fixture
 def fake_clang(monkeypatch):
     """Replace zig: return what each language finds, as (nodes, errors)."""
